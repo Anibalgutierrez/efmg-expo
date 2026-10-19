@@ -2,10 +2,6 @@ import {
   View,
 } from 'react-native';
 
-import {
-  router,
-} from 'expo-router';
-
 import Screen
 from '../components/ui/Screen';
 
@@ -27,23 +23,10 @@ import {
 } from '../services/auth/google-auth.service';
 
 import {
-  createUser,
-} from '../services/users/users.service';
-
-import {
   useUserStore,
 } from '../store/useUserStore';
 
-import {
-  User,
-} from '../types/user.types';
-
 export default function LoginScreen() {
-
-  const setUser =
-    useUserStore(
-      (state) => state.setUser
-    );
 
   const setLoading =
     useUserStore(
@@ -66,42 +49,8 @@ export default function LoginScreen() {
         return;
       }
 
-      const userData: User = {
-
-        id:
-          firebaseUser.uid,
-
-        name:
-          firebaseUser.displayName ||
-          'EFMG User',
-
-        avatar:
-          firebaseUser.photoURL ||
-          '',
-
-        bio: '',
-
-        followersCount: 0,
-
-        followingCount: 0,
-
-        postsCount: 0,
-
-        role: 'user',
-      };
-
-      await createUser(
-        firebaseUser.uid,
-        userData
-      );
-
-      setUser(userData);
-
-      setLoading(false);
-
-      router.replace(
-        '/(tabs)'
-      );
+      // The root auth listener creates/loads the profile and redirects after
+      // the profile snapshot updates Zustand.
 
     } catch (error) {
 

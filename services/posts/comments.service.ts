@@ -1,28 +1,23 @@
 import {
-  addDoc,
   collection,
   onSnapshot,
   orderBy,
   query,
   increment,
-  updateDoc,
   doc,
   serverTimestamp,
   limit,
-  deleteDoc,
+  runTransaction,
 } from 'firebase/firestore';
 
 import {
+  auth,
   db,
 } from '../../firebase/config';
 
 import {
   Comment,
 } from '../../types/comment.types';
-
-import {
-  usePostsStore,
-} from '../../features/posts/store/usePostsStore';
 
 const COMMENTS_LIMIT = 40;
 
@@ -53,26 +48,53 @@ export async function createComment(
       postId
     );
 
-  await Promise.all([
+  const userRef = doc(db, 'users', comment.user.id);
 
-    addDoc(
-      commentsRef,
-      {
-        ...comment,
+  const commentRef = doc(commentsRef);
 
-        createdAt:
-          serverTimestamp(),
-      }
-    ),
+  await runTransaction(db, async (transaction) => {
+    const [postSnapshot, userSnapshot] = await Promise.all([
+      transaction.get(postRef),
+      transaction.get(userRef),
+    ]);
 
-    updateDoc(
-      postRef,
-      {
-        commentsCount:
-          increment(1),
-      }
-    ),
-  ]);
+    if (!postSnapshot.exists()) {
+      throw new Error(`Post ${postId} does not exist.`);
+    }
+
+    if (postSnapshot.data().deleting === true) {
+      throw new Error(`Post ${postId} is being deleted.`);
+    }
+
+    if (!userSnapshot.exists()) {
+      throw new Error(`User ${comment.user.id} does not exist.`);
+    }
+
+    const currentCommentsCount = postSnapshot.data().commentsCount;
+    if (!Number.isSafeInteger(currentCommentsCount) || currentCommentsCount < 0) {
+      throw new Error(`Post ${postId} has an invalid commentsCount.`);
+    }
+
+    const canonicalUser = {
+      ...userSnapshot.data(),
+      id: userSnapshot.id,
+    } as Comment['user'];
+
+    transaction.set(commentRef, {
+      ...comment,
+      user: canonicalUser,
+      createdAt: serverTimestamp(),
+    });
+
+    transaction.update(postRef, {
+      commentsCount: increment(1),
+      commentCountOperation: {
+        action: 'create',
+        commentId: commentRef.id,
+        actorId: canonicalUser.id,
+      },
+    });
+  });
 }
 
 // =========================
@@ -99,20 +121,45 @@ export async function deleteComment(
       postId
     );
 
-  await Promise.all([
+  await runTransaction(db, async (transaction) => {
+    const commentSnapshot = await transaction.get(commentRef);
 
-    deleteDoc(
-      commentRef
-    ),
+    if (!commentSnapshot.exists()) {
+      return;
+    }
 
-    updateDoc(
-      postRef,
-      {
-        commentsCount:
-          increment(-1),
-      }
-    ),
-  ]);
+    const postSnapshot = await transaction.get(postRef);
+    if (!postSnapshot.exists()) {
+      throw new Error(`Post ${postId} does not exist.`);
+    }
+
+    if (postSnapshot.data().deleting === true) {
+      // Post cleanup removes comments without maintaining a counter that will
+      // disappear with the post. This also makes retries safe during cleanup.
+      transaction.delete(commentRef);
+      return;
+    }
+
+    const currentCount = postSnapshot.data().commentsCount;
+    if (!Number.isSafeInteger(currentCount) || currentCount < 0) {
+      throw new Error(`Post ${postId} has an invalid commentsCount.`);
+    }
+
+    const actorId = auth.currentUser?.uid;
+    if (!actorId) {
+      throw new Error('An authenticated user is required to delete a comment.');
+    }
+
+    transaction.delete(commentRef);
+    transaction.update(postRef, {
+      commentsCount: Math.max(0, currentCount - 1),
+      commentCountOperation: {
+        action: 'delete',
+        commentId,
+        actorId,
+      },
+    });
+  });
 }
 
 // =========================
@@ -149,10 +196,6 @@ export function subscribeToComments(
       )
     );
 
-  const updateComments =
-    usePostsStore.getState()
-      .updateComments;
-
   return onSnapshot(
 
     q,
@@ -169,11 +212,6 @@ export function subscribeToComments(
             ...doc.data(),
           })
         ) as Comment[];
-
-      updateComments(
-        postId,
-        comments.length
-      );
 
       callback(
         comments

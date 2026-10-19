@@ -16,7 +16,7 @@ HeroBanner[] = [
 
     image:
       require(
-        '../../../assets/banners/SuperCampeonas.png'
+        '../../../assets/banners/SuperCampeonas.webp'
       ),
 
     buttonText:
@@ -26,7 +26,7 @@ HeroBanner[] = [
       'route',
 
     actionValue:
-      '/about',
+      '/categorias',
   },
 
  

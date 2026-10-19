@@ -14,6 +14,10 @@ import {
   db,
 } from '../../../firebase/config';
 
+import {
+  NOTIFICATION_TYPES,
+} from '../../../types/notification.types';
+
 export default function useUnreadNotifications(
   userId?: string
 ) {
@@ -42,6 +46,12 @@ export default function useUnreadNotifications(
         'read',
         '==',
         false
+      ),
+
+      where(
+        'type',
+        'in',
+        [...NOTIFICATION_TYPES]
       )
     );
 

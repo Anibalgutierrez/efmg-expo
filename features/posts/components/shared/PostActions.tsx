@@ -38,7 +38,6 @@ function PostActions({
   } = useTheme();
 
   return (
-
     <View
       style={{
 

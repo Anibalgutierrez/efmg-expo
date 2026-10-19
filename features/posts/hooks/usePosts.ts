@@ -51,9 +51,9 @@ export default function usePosts(
       (state) => state.posts,
     );
 
-  const setPosts =
+  const mergePosts =
     usePostsStore(
-      (state) => state.setPosts,
+      (state) => state.mergePosts,
     );
 
   const appendPosts =
@@ -109,6 +109,27 @@ export default function usePosts(
       null,
     );
 
+  const hasAdditionalPagesRef =
+    useRef(false);
+
+  const loadingMoreRef =
+    useRef(false);
+
+  const paginationRevisionRef =
+    useRef(0);
+
+  const refreshRequestIdRef =
+    useRef(0);
+
+  const listenerPostVersionsRef =
+    useRef(new Map<string, number>());
+
+  const refreshPostVersionsRef =
+    useRef(new Map<number, Map<string, number>>());
+
+  const lifecycleRef =
+    useRef<object | null>(null);
+
   // =========================
   // SERIALIZER
   // =========================
@@ -144,7 +165,12 @@ export default function usePosts(
     useCallback(
       async () => {
 
+        const lifecycle =
+          lifecycleRef.current;
+
         if (
+          !lifecycle ||
+          loadingMoreRef.current ||
           loadingMore ||
           !hasMore ||
           !lastDocRef.current
@@ -152,6 +178,7 @@ export default function usePosts(
           return;
         }
 
+        loadingMoreRef.current = true;
         try {
 
           setLoadingMore(
@@ -185,6 +212,12 @@ export default function usePosts(
               q,
             );
 
+          if (
+            lifecycleRef.current !== lifecycle
+          ) {
+            return;
+          }
+
           const fetchedPosts =
             serializePosts(
               snapshot,
@@ -194,31 +227,42 @@ export default function usePosts(
             fetchedPosts,
           );
 
-          lastDocRef.current =
-            snapshot.docs[
-              snapshot.docs.length - 1
-            ] || null;
+          if (snapshot.docs.length > 0) {
+            hasAdditionalPagesRef.current = true;
+            lastDocRef.current =
+              snapshot.docs[snapshot.docs.length - 1];
+          }
 
           setHasMore(
 
             snapshot.docs.length >=
             PAGE_SIZE,
           );
+          paginationRevisionRef.current += 1;
 
         } catch (
           error
         ) {
 
-          console.log(
-            'LOAD MORE ERROR:',
-            error,
-          );
+          if (
+            lifecycleRef.current === lifecycle
+          ) {
+            console.log(
+              'LOAD MORE ERROR:',
+              error,
+            );
+          }
 
         } finally {
 
-          setLoadingMore(
-            false,
-          );
+          if (
+            lifecycleRef.current === lifecycle
+          ) {
+            loadingMoreRef.current = false;
+            setLoadingMore(
+              false,
+            );
+          }
         }
       },
 
@@ -241,6 +285,27 @@ export default function usePosts(
   const refreshPosts =
     useCallback(
       async () => {
+
+        const lifecycle =
+          lifecycleRef.current;
+
+        if (!lifecycle) {
+          return;
+        }
+
+        const requestId =
+          ++refreshRequestIdRef.current;
+
+        const postVersionsAtStart =
+          new Map(listenerPostVersionsRef.current);
+
+        refreshPostVersionsRef.current.set(
+          requestId,
+          postVersionsAtStart,
+        );
+
+        const paginationRevision =
+          paginationRevisionRef.current;
 
         setRefreshing(
           true,
@@ -271,48 +336,89 @@ export default function usePosts(
               q,
             );
 
+          if (
+            lifecycleRef.current !== lifecycle
+          ) {
+            return;
+          }
+
           const fetchedPosts =
             serializePosts(
               snapshot,
             );
 
-          setPosts(
-            fetchedPosts,
+          if (
+            requestId !== refreshRequestIdRef.current
+          ) {
+            return;
+          }
+
+          const postsUnchangedByListener =
+            fetchedPosts.filter(
+              (post) =>
+                listenerPostVersionsRef.current.get(post.id) ===
+                postVersionsAtStart.get(post.id),
+            );
+
+          mergePosts(
+            postsUnchangedByListener,
           );
 
-          lastDocRef.current =
-            snapshot.docs[
-              snapshot.docs.length - 1
-            ] || null;
+          if (
+            requestId === refreshRequestIdRef.current &&
+            paginationRevision === paginationRevisionRef.current &&
+            !hasAdditionalPagesRef.current &&
+            !loadingMoreRef.current
+          ) {
+            lastDocRef.current =
+              snapshot.docs[snapshot.docs.length - 1] || null;
 
-          setHasMore(
-
-            snapshot.docs.length >=
-            PAGE_SIZE,
-          );
+            setHasMore(
+              snapshot.docs.length >= PAGE_SIZE,
+            );
+            paginationRevisionRef.current += 1;
+          }
 
         } catch (
           error
         ) {
 
-          console.log(
-            'REFRESH ERROR:',
-            error,
-          );
+          if (
+            lifecycleRef.current === lifecycle
+          ) {
+            console.log(
+              'REFRESH ERROR:',
+              error,
+            );
+          }
 
         } finally {
 
-          setRefreshing(
-            false,
+          refreshPostVersionsRef.current.delete(
+            requestId,
           );
+
+          if (
+            refreshPostVersionsRef.current.size === 0
+          ) {
+            listenerPostVersionsRef.current.clear();
+          }
+
+          if (
+            lifecycleRef.current === lifecycle &&
+            requestId === refreshRequestIdRef.current
+          ) {
+            setRefreshing(
+              false,
+            );
+          }
         }
       },
 
       [
 
+        mergePosts,
         serializePosts,
-
-        setPosts,
       ],
     );
 
@@ -324,6 +430,13 @@ export default function usePosts(
     () => {
 
       let active = true;
+      const lifecycle = {};
+      lifecycleRef.current = lifecycle;
+      loadingMoreRef.current = false;
+      refreshPostVersionsRef.current.clear();
+      listenerPostVersionsRef.current.clear();
+      setLoadingMore(false);
+      setRefreshing(false);
       setSubscriptionError(null);
 
       const q =
@@ -349,22 +462,42 @@ export default function usePosts(
               return;
             }
 
+            if (
+              refreshPostVersionsRef.current.size > 0
+            ) {
+              snapshot.docChanges().forEach(
+                (change) => {
+                  const postId = change.doc.id;
+                  const currentVersion =
+                    listenerPostVersionsRef.current.get(postId) || 0;
+
+                  listenerPostVersionsRef.current.set(
+                    postId,
+                    currentVersion + 1,
+                  );
+                },
+              );
+            }
+
             const fetchedPosts =
               serializePosts(
                 snapshot,
               );
 
-            setPosts(fetchedPosts);
+            mergePosts(fetchedPosts);
 
-            lastDocRef.current =
-              snapshot.docs[
-                snapshot.docs.length - 1
-              ] || null;
+            if (
+              !hasAdditionalPagesRef.current &&
+              !loadingMoreRef.current
+            ) {
+              lastDocRef.current =
+                snapshot.docs[snapshot.docs.length - 1] || null;
 
-            setHasMore(
-              snapshot.docs.length >=
-              PAGE_SIZE,
-            );
+              setHasMore(
+                snapshot.docs.length >= PAGE_SIZE,
+              );
+              paginationRevisionRef.current += 1;
+            }
 
             setLoading(
               false,
@@ -385,12 +518,18 @@ export default function usePosts(
 
       return () => {
         active = false;
+        if (lifecycleRef.current === lifecycle) {
+          lifecycleRef.current = null;
+        }
+        loadingMoreRef.current = false;
+        refreshPostVersionsRef.current.clear();
+        listenerPostVersionsRef.current.clear();
         unsubscribe();
       };
     },
     [
       serializePosts,
-      setPosts,
+      mergePosts,
       subscriptionRetry,
     ],
   );

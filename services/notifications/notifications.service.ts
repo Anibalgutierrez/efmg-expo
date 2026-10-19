@@ -1,6 +1,5 @@
 import {
   collection,
-  addDoc,
   onSnapshot,
   orderBy,
   query,
@@ -9,7 +8,6 @@ import {
   getDocs,
   where,
   limit,
-  serverTimestamp,
 } from 'firebase/firestore';
 
 import {
@@ -18,91 +16,10 @@ import {
 
 import {
   Notification,
+  NOTIFICATION_TYPES,
 } from '../../types/notification.types';
 
-type CreateNotificationParams = {
-
-  receiverId: string;
-
-  type:
-    | 'like'
-    | 'comment'
-    | 'follow'
-    | 'match';
-
-  senderId: string;
-
-  senderName: string;
-
-  senderAvatar?: string;
-
-  postId?: string;
-
-  text: string;
-};
-
 const NOTIFICATIONS_LIMIT = 50;
-
-export async function createNotification({
-
-  receiverId,
-
-  type,
-
-  senderId,
-
-  senderName,
-
-  senderAvatar,
-
-  postId,
-
-  text,
-
-}: CreateNotificationParams) {
-
-  // =========================
-  // AVOID SELF NOTIFICATIONS
-  // =========================
-  if (
-    receiverId ===
-    senderId
-  ) {
-    return;
-  }
-
-  const notificationsRef =
-    collection(
-      db,
-      'users',
-      receiverId,
-      'notifications'
-    );
-
-  await addDoc(
-    notificationsRef,
-    {
-
-      type,
-
-      senderId,
-
-      senderName,
-
-      senderAvatar:
-        senderAvatar || '',
-
-      postId,
-
-      text,
-
-      read: false,
-
-      createdAt:
-        serverTimestamp(),
-    }
-  );
-}
 
 export function subscribeToNotifications(
   userId: string,
@@ -124,6 +41,12 @@ export function subscribeToNotifications(
   const q = query(
 
     notificationsRef,
+
+    where(
+      'type',
+      'in',
+      [...NOTIFICATION_TYPES]
+    ),
 
     orderBy(
       'createdAt',
@@ -199,6 +122,12 @@ export async function markNotificationsAsRead(
       'read',
       '==',
       false
+    ),
+
+    where(
+      'type',
+      'in',
+      [...NOTIFICATION_TYPES]
     )
   );
 

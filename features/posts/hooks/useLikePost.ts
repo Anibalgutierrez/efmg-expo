@@ -18,14 +18,6 @@ import {
 } from '../../../firebase/config';
 
 import {
-  createNotification,
-} from '../../../services/notifications/notifications.service';
-
-import {
-  useUserStore,
-} from '../../../store/useUserStore';
-
-import {
   usePostsStore,
 } from '../store/usePostsStore';
 
@@ -36,17 +28,12 @@ export default function useLikePost(
 
   userId?: string,
 
-  postOwnerId?: string
+  _postOwnerId?: string
 ) {
 
   // =========================
   // STORES
   // =========================
-  const currentUser =
-    useUserStore(
-      (state) => state.user
-    );
-
   const updateLikes =
     usePostsStore(
       (state) =>
@@ -81,6 +68,9 @@ export default function useLikePost(
   const processingRef =
     useRef(false);
 
+  const likeSnapshotVersionRef =
+    useRef(0);
+
   // =========================
   // REALTIME LIKE STATUS
   // =========================
@@ -102,6 +92,8 @@ export default function useLikePost(
       onSnapshot(
         likeRef,
         (snapshot) => {
+
+          likeSnapshotVersionRef.current += 1;
 
           setLiked(
             snapshot.exists()
@@ -138,11 +130,14 @@ export default function useLikePost(
       const previousLikes =
         likes;
 
-      const nextLiked =
+      const likeSnapshotVersion =
+        likeSnapshotVersionRef.current;
+
+      const optimisticLiked =
         !previousLiked;
 
-      const nextLikes =
-        nextLiked
+      const optimisticLikes =
+        optimisticLiked
 
           ? previousLikes + 1
 
@@ -155,16 +150,11 @@ export default function useLikePost(
       // OPTIMISTIC UI
       // =========================
       setLiked(
-        nextLiked
+        optimisticLiked
       );
 
       setLikes(
-        nextLikes
-      );
-
-      updateLikes(
-        postId,
-        nextLikes
+        optimisticLikes
       );
 
       try {
@@ -186,12 +176,32 @@ export default function useLikePost(
         // =========================
         // FIREBASE TRANSACTION
         // =========================
-        await runTransaction(
+        const result = await runTransaction(
           db,
 
           async (
             transaction
           ) => {
+
+            const postSnap =
+              await transaction.get(
+                postRef
+              );
+
+            if (!postSnap.exists()) {
+              throw new Error(
+                `Post ${postId} does not exist.`
+              );
+            }
+
+            if (postSnap.data().deleting === true) {
+              throw new Error(
+                `Post ${postId} is being deleted.`
+              );
+            }
+
+            const currentLikesCount =
+              Number(postSnap.data().likesCount) || 0;
 
             const likeSnap =
               await transaction.get(
@@ -208,6 +218,9 @@ export default function useLikePost(
               alreadyLiked
             ) {
 
+              const nextLikesCount =
+                Math.max(0, currentLikesCount - 1);
+
               transaction.delete(
                 likeRef
               );
@@ -216,11 +229,15 @@ export default function useLikePost(
                 postRef,
                 {
                   likesCount:
-                    increment(-1),
+                    nextLikesCount,
                 }
               );
 
-              return;
+              return {
+                liked: false,
+                transitionedToLiked: false,
+                likesCount: nextLikesCount,
+              };
             }
 
             // =========================
@@ -241,46 +258,18 @@ export default function useLikePost(
                   increment(1),
               }
             );
+
+            return {
+              liked: true,
+              transitionedToLiked: true,
+              likesCount: currentLikesCount + 1,
+            };
           }
         );
 
-        // =========================
-        // NOTIFICATION
-        // =========================
-        if (
-          nextLiked &&
-          postOwnerId &&
-          postOwnerId !==
-            currentUser?.id
-        ) {
-
-          createNotification({
-
-            receiverId:
-              postOwnerId,
-
-            type:
-              'like',
-
-            senderId:
-              currentUser?.id || '',
-
-            senderName:
-              currentUser?.name ||
-              'Usuario',
-
-            senderAvatar:
-              currentUser?.avatar ||
-              '',
-
-            postId,
-
-            text:
-              'le dio like a tu publicación',
-          }).catch(
-            console.log
-          );
-        }
+        setLiked(result.liked);
+        setLikes(result.likesCount);
+        updateLikes(postId, result.likesCount);
 
       } catch (error) {
 
@@ -292,17 +281,20 @@ export default function useLikePost(
         // =========================
         // ROLLBACK
         // =========================
-        setLiked(
-          previousLiked
-        );
+        if (
+          likeSnapshotVersionRef.current === likeSnapshotVersion
+        ) {
+          setLiked(
+            previousLiked
+          );
+        }
 
         setLikes(
-          previousLikes
-        );
-
-        updateLikes(
-          postId,
-          previousLikes
+          usePostsStore
+            .getState()
+            .posts.find(
+              (post) => post.id === postId
+            )?.likesCount ?? initialLikes
         );
 
       } finally {
@@ -317,15 +309,9 @@ export default function useLikePost(
 
       likes,
 
+      initialLikes,
+
       postId,
-
-      postOwnerId,
-
-      currentUser?.id,
-
-      currentUser?.name,
-
-      currentUser?.avatar,
 
       updateLikes,
 

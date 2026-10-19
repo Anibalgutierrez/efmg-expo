@@ -17,6 +17,26 @@ export default function Root({ children }: PropsWithChildren) {
           content="#0B0F1A"
         />
 
+        <meta
+          property="og:title"
+          content="EFMG Villa Bosch"
+        />
+
+        <meta
+          property="og:description"
+          content="⚽ Todo lo nuevo de EFMG, ahora en nuestra app"
+        />
+
+        <meta
+          property="og:image"
+          content="https://efmartinguemes.web.app/icon-512.png"
+        />
+
+        <meta
+          property="og:type"
+          content="website"
+        />
+
         <link
           rel="manifest"
           href="/manifest.webmanifest"

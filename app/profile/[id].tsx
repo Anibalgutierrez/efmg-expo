@@ -108,6 +108,18 @@ export default function UserProfileScreen() {
     user?.id
   );
 
+  async function handleToggleFollow() {
+    const succeeded = await toggleFollow();
+    if (!succeeded) {
+      return;
+    }
+
+    const updatedProfile = await getUser(id);
+    if (updatedProfile) {
+      setUser(updatedProfile);
+    }
+  }
+
   useEffect(() => {
 
     if (!id) {
@@ -422,7 +434,7 @@ export default function UserProfileScreen() {
                     }
 
                     onPress={
-                      toggleFollow
+                      handleToggleFollow
                     }
                   />
 

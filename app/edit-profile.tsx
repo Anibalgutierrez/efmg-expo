@@ -36,12 +36,14 @@ import useTheme from '../hooks/useTheme';
 import useImagePicker from '../hooks/useImagePicker';
 
 import {
-  uploadImage,
+  uploadAvatar,
+  type ImageDimensions,
 } from '../services/storage/storage.service';
 
 import {
+  getUser,
   updateUser,
-} from '../services/users/update-user.service';
+} from '../services/users/users.service';
 
 import {
   syncUserData,
@@ -97,6 +99,11 @@ export default function EditProfileScreen() {
   );
 
   const [
+    avatarDimensions,
+    setAvatarDimensions,
+  ] = useState<ImageDimensions | null>(null);
+
+  const [
     name,
     setName,
   ] = useState(
@@ -135,6 +142,11 @@ export default function EditProfileScreen() {
       image.uri
     );
 
+    setAvatarDimensions({
+      width: image.width,
+      height: image.height,
+    });
+
   }
 
   // =========================
@@ -164,45 +176,40 @@ export default function EditProfileScreen() {
 
       ) {
 
-        const uploadedAvatar =
-          await uploadImage(
+        if (!avatarDimensions) {
+          throw new Error('No se pudieron leer las dimensiones del avatar.');
+        }
 
-            avatar,
-
-            'avatars'
-          );
-
-        avatarUrl =
-          uploadedAvatar.original;
+        avatarUrl = await uploadAvatar(
+          avatar,
+          avatarDimensions,
+          user.id,
+        );
       }
-
-      const updatedUser = {
-
-        ...user,
-
-        name,
-        bio,
-
-        avatar:
-          avatarUrl,
-      };
 
       // =========================
       // UPDATE USER DOC
       // =========================
-      await updateUser({
-
-        userId:
-          user.id,
-
-        data: {
-
+      const updatedUser = await updateUser(
+        user.id,
+        {
           name,
           bio,
+          avatar: avatarUrl,
+        }
+      ).catch(async (error) => {
+        const savedUser = await getUser(user.id);
 
-          avatar:
-            avatarUrl,
-        },
+        if (
+          !savedUser ||
+          savedUser.name !== name ||
+          (savedUser.bio || '') !== bio ||
+          (savedUser.avatar || '') !== avatarUrl
+        ) {
+          throw error;
+        }
+
+        return savedUser;
       });
 
       // =========================
@@ -223,21 +230,35 @@ export default function EditProfileScreen() {
         }
       );
 
-      // =========================
-      // SYNC FIRESTORE POSTS
-      // =========================
-      await syncUserData(
-        user.id,
-        {
-          name,
-          bio,
-          avatar: avatarUrl,
-        }
-      );
+      let syncComplete = false;
 
-      Alert.alert(
-        'Perfil actualizado'
-      );
+      try {
+        const syncResult = await syncUserData(user.id);
+        syncComplete = syncResult.complete;
+
+        if (!syncResult.complete) {
+          console.error(
+            'Profile saved, but snapshot synchronization is incomplete:',
+            syncResult.error
+          );
+        }
+      } catch (error) {
+        console.error(
+          'Profile saved, but snapshot synchronization failed:',
+          error
+        );
+      }
+
+      if (syncComplete) {
+        Alert.alert(
+          'Perfil actualizado'
+        );
+      } else {
+        Alert.alert(
+          'Perfil actualizado',
+          'Perfil actualizado correctamente, pero algunos contenidos no se sincronizaron. Volvé a guardar para reintentar la sincronización.'
+        );
+      }
 
       router.back();
 

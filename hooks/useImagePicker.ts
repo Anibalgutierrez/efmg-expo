@@ -41,7 +41,7 @@ export default function useImagePicker() {
               )
             : 1,
 
-        quality: 0.8,
+        quality: 1,
       });
 
     if (

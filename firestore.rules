@@ -1,0 +1,695 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function owns(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function canPublish(uid) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      // Influencer is a protected profile role; admin additionally requires
+      // the Auth claim so a partial bootstrap cannot grant publish access.
+      return signedIn()
+        && exists(userPath)
+        && (
+          get(userPath).data.role == 'influencer'
+          || (
+            get(userPath).data.role == 'admin'
+            && request.auth.token.get('admin', false) == true
+          )
+        );
+    }
+
+    function isAdmin() {
+      return signedIn() && request.auth.token.get('admin', false) == true;
+    }
+
+    function validProfile(uid) {
+      return request.resource.data.keys().hasAll([
+          'id', 'name', 'avatar', 'bio',
+          'followersCount', 'followingCount', 'postsCount', 'role'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'name', 'avatar', 'bio',
+          'followersCount', 'followingCount', 'postsCount', 'role'
+        ])
+        && request.resource.data.id == uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.avatar is string
+        && request.resource.data.avatar.size() <= 2048
+        && request.resource.data.bio is string
+        && request.resource.data.bio.size() <= 500
+        && request.resource.data.followersCount is int
+        && request.resource.data.followingCount is int
+        && request.resource.data.postsCount is int
+        && request.resource.data.role in [
+          'admin', 'user', 'influencer', 'collaborator'
+        ];
+    }
+
+    function followingCountOperationMatches(actorUid, targetUid, action) {
+      let actorPath = /databases/$(database)/documents/users/$(actorUid);
+      let operation = getAfter(actorPath).data.get('followingCountOperation', {});
+      return exists(actorPath)
+        && existsAfter(actorPath)
+        && request.auth.uid == actorUid
+        && operation is map
+        && operation.get('action', '') == action
+        && operation.get('targetUid', '') == targetUid
+        && operation.get('actorId', '') == request.auth.uid
+        && getAfter(actorPath).data.diff(get(actorPath).data).affectedKeys().hasAny([
+          'followingCountOperation'
+        ]);
+    }
+
+    function followerRelationAdded(uid) {
+      let relationPath = /databases/$(database)/documents/users/$(uid)/followers/$(request.auth.uid);
+      let followingPath = /databases/$(database)/documents/users/$(request.auth.uid)/following/$(uid);
+      return request.auth.uid != uid
+        && !exists(relationPath)
+        && existsAfter(relationPath)
+        && !exists(followingPath)
+        && existsAfter(followingPath)
+        && followingCountOperationMatches(request.auth.uid, uid, 'follow')
+        && request.resource.data.followersCount == resource.data.followersCount + 1;
+    }
+
+    function followerRelationRemoved(uid) {
+      let relationPath = /databases/$(database)/documents/users/$(uid)/followers/$(request.auth.uid);
+      return request.auth.uid != uid
+        && exists(relationPath)
+        && !existsAfter(relationPath)
+        && request.resource.data.followersCount == resource.data.followersCount - 1
+        && request.resource.data.followersCount >= 0;
+    }
+
+    function validExternalFollowersCountUpdate(uid) {
+      return signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'followersCount'
+        ])
+        && (
+          followerRelationAdded(uid)
+          || followerRelationRemoved(uid)
+        );
+    }
+
+    function validFollowingCountUpdate(uid) {
+      let operation = request.resource.data.get('followingCountOperation', {});
+      let targetUid = operation.get('targetUid', uid);
+      let targetUserPath = /databases/$(database)/documents/users/$(targetUid);
+      let followingPath = /databases/$(database)/documents/users/$(uid)/following/$(targetUid);
+      let followerPath = /databases/$(database)/documents/users/$(targetUid)/followers/$(uid);
+      let operationChanged = request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'followingCountOperation'
+      ]);
+      return (
+          !operationChanged
+          && request.resource.data.followingCount == resource.data.followingCount
+        ) || (
+          operationChanged
+          && owns(uid)
+          && operation is map
+          && operation.keys().hasAll(['action', 'targetUid', 'actorId'])
+          && operation.keys().hasOnly(['action', 'targetUid', 'actorId'])
+          && operation.action in ['follow', 'unfollow']
+          && targetUid is string
+          && targetUid.size() > 0
+          && targetUid != uid
+          && operation.actorId == request.auth.uid
+          && resource.data.followingCount is int
+          && request.resource.data.followingCount is int
+          && resource.data.followingCount >= 0
+          && request.resource.data.followingCount >= 0
+          && (
+            (
+              operation.action == 'follow'
+              && request.resource.data.followingCount == resource.data.followingCount + 1
+              && exists(targetUserPath)
+              && !exists(followingPath)
+              && !exists(followerPath)
+              && existsAfter(followingPath)
+              && existsAfter(followerPath)
+            )
+            || (
+              operation.action == 'unfollow'
+              && exists(followingPath)
+              && exists(followerPath)
+              && !existsAfter(followingPath)
+              && !existsAfter(followerPath)
+              && (
+                (
+                  resource.data.followingCount > 0
+                  && request.resource.data.followingCount == resource.data.followingCount - 1
+                )
+                || (
+                  resource.data.followingCount == 0
+                  && request.resource.data.followingCount == 0
+                )
+              )
+            )
+          )
+        );
+    }
+
+    function validPostsCountUpdate(uid) {
+      let operation = request.resource.data.get('postsCountOperation', {});
+      let postId = operation.get('postId', '__missing_post__');
+      let postPath = /databases/$(database)/documents/posts/$(postId);
+      let operationChanged = request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'postsCountOperation'
+      ]);
+      return (
+          !operationChanged
+          && request.resource.data.postsCount == resource.data.postsCount
+        ) || (
+          operationChanged
+          && operation is map
+          && operation.keys().hasAll(['action', 'postId', 'actorId'])
+          && operation.keys().hasOnly(['action', 'postId', 'actorId'])
+          && operation.action in ['create', 'delete']
+          && postId is string
+          && postId.size() > 0
+          && operation.actorId == request.auth.uid
+          && (owns(uid) || isAdmin())
+          && resource.data.postsCount is int
+          && request.resource.data.postsCount is int
+          && resource.data.postsCount >= 0
+          && request.resource.data.postsCount >= 0
+          && (
+            (
+              operation.action == 'create'
+              && owns(uid)
+              && request.resource.data.postsCount == resource.data.postsCount + 1
+              && !exists(postPath)
+              && existsAfter(postPath)
+              && getAfter(postPath).data.user.id == uid
+            )
+            || (
+              operation.action == 'delete'
+              && exists(postPath)
+              && !existsAfter(postPath)
+              && get(postPath).data.user.id == uid
+              && get(postPath).data.get('deleting', false) == true
+              && (
+                (
+                  resource.data.postsCount > 0
+                  && request.resource.data.postsCount == resource.data.postsCount - 1
+                )
+                || (
+                  resource.data.postsCount == 0
+                  && request.resource.data.postsCount == 0
+                )
+              )
+            )
+          )
+        );
+    }
+
+    function validCounterUpdate(uid) {
+      return validPostsCountUpdate(uid)
+        && validFollowingCountUpdate(uid)
+        && (
+          request.resource.data.followersCount == resource.data.followersCount
+          || followerRelationAdded(uid)
+          || followerRelationRemoved(uid)
+        );
+    }
+
+    function postCountOperationMatches(uid, postId, action) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      let operation = getAfter(userPath).data.get('postsCountOperation', {});
+      return exists(userPath)
+        && existsAfter(userPath)
+        && operation is map
+        && operation.get('action', '') == action
+        && operation.get('postId', '') == postId
+        && operation.get('actorId', '') == request.auth.uid
+        && getAfter(userPath).data.diff(get(userPath).data).affectedKeys().hasAny([
+          'postsCountOperation'
+        ]);
+    }
+
+    function validPostCountCreate(uid, postId) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      return owns(uid)
+        && postCountOperationMatches(uid, postId, 'create')
+        && getAfter(userPath).data.postsCount == get(userPath).data.postsCount + 1;
+    }
+
+    function validPostCountDelete(uid, postId) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      let beforeCount = get(userPath).data.postsCount;
+      let afterCount = getAfter(userPath).data.postsCount;
+      return (owns(uid) || isAdmin())
+        && postCountOperationMatches(uid, postId, 'delete')
+        && (
+          (beforeCount > 0 && afterCount == beforeCount - 1)
+          || (beforeCount == 0 && afterCount == 0)
+        );
+    }
+
+    function profileFieldsValid(uid) {
+      return request.resource.data.name is string
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.avatar is string
+        && request.resource.data.avatar.size() <= 2048
+        && request.resource.data.bio is string
+        && request.resource.data.bio.size() <= 500
+        && request.resource.data.id == resource.data.id
+        && (
+          request.resource.data.role == resource.data.role
+          || (
+            isAdmin()
+            && request.resource.data.role in [
+              'admin', 'user', 'influencer', 'collaborator'
+            ]
+          )
+        )
+        && validCounterUpdate(uid);
+    }
+
+    function validPostAuthor(userData, uid) {
+      return userData is map
+        && userData.id == uid
+        && userData == get(
+          /databases/$(database)/documents/users/$(uid)
+        ).data;
+    }
+
+    function validPostAuthorSnapshot(userData, uid) {
+      let canonicalUser = get(
+        /databases/$(database)/documents/users/$(uid)
+      ).data;
+      return userData is map
+        && userData.keys().hasAll(['id', 'name', 'avatar', 'bio', 'role'])
+        && userData.keys().hasOnly(['id', 'name', 'avatar', 'bio', 'role'])
+        && userData.id == uid
+        && userData.name == canonicalUser.name
+        && userData.avatar == canonicalUser.avatar
+        && userData.bio == canonicalUser.bio
+        && userData.role == canonicalUser.role;
+    }
+
+    function validPostCreate(uid) {
+      return request.resource.data.keys().hasAll([
+          'type', 'content', 'user', 'createdAt', 'likesCount', 'commentsCount'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'type', 'content', 'user', 'createdAt', 'likesCount',
+          'commentsCount', 'images', 'reelUrl', 'thumbnail', 'platform'
+        ])
+        && request.resource.data.type in ['post', 'reel']
+        && request.resource.data.content is string
+        && request.resource.data.content.size() <= 3000
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.likesCount == 0
+        && request.resource.data.commentsCount == 0
+        && validPostAuthorSnapshot(request.resource.data.user, uid);
+    }
+
+    function validPostLikeCountUpdate(postId) {
+      let likePath = /databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid);
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount'])
+        && resource.data.get('deleting', false) != true
+        && request.resource.data.get('deleting', false) != true
+        && resource.data.likesCount is int
+        && request.resource.data.likesCount is int
+        && resource.data.likesCount >= 0
+        && request.resource.data.likesCount >= 0
+        && (
+          (
+            request.resource.data.likesCount == resource.data.likesCount + 1
+            && !exists(likePath)
+            && existsAfter(likePath)
+          )
+          || (
+            request.resource.data.likesCount == resource.data.likesCount - 1
+            && resource.data.likesCount > 0
+            && exists(likePath)
+            && !existsAfter(likePath)
+          )
+          || (
+            // A historical like can exist while the aggregate is already zero.
+            // Removing it must not create a negative count; zero remains zero.
+            request.resource.data.likesCount == 0
+            && resource.data.likesCount == 0
+            && exists(likePath)
+            && !existsAfter(likePath)
+          )
+        );
+    }
+
+    function postAllowsLikeCountChange(postId, delta) {
+      let postPath = /databases/$(database)/documents/posts/$(postId);
+      return exists(postPath)
+        && get(postPath).data.get('deleting', false) != true
+        && getAfter(postPath).data.get('deleting', false) != true
+        && getAfter(postPath).data.likesCount == get(postPath).data.likesCount + delta;
+    }
+
+    function validPostCommentCountUpdate(postId) {
+      let operation = request.resource.data.get('commentCountOperation', {});
+      let commentId = operation.get('commentId', '');
+      let commentPath = /databases/$(database)/documents/posts/$(postId)/comments/$(commentId);
+      return signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'commentsCount', 'commentCountOperation'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'commentCountOperation'
+        ])
+        && operation is map
+        && operation.keys().hasAll(['action', 'commentId', 'actorId'])
+        && operation.keys().hasOnly(['action', 'commentId', 'actorId'])
+        && operation.action in ['create', 'delete']
+        && operation.commentId is string
+        && operation.commentId.size() > 0
+        && operation.actorId == request.auth.uid
+        && resource.data.commentsCount is int
+        && request.resource.data.commentsCount is int
+        && resource.data.commentsCount >= 0
+        && request.resource.data.commentsCount >= 0
+        && resource.data.get('deleting', false) != true
+        && request.resource.data.get('deleting', false) != true
+        && (
+          (
+            operation.action == 'create'
+            && request.resource.data.commentsCount == resource.data.commentsCount + 1
+            && !exists(commentPath)
+            && existsAfter(commentPath)
+            && getAfter(commentPath).data.user.id == request.auth.uid
+          )
+          || (
+            operation.action == 'delete'
+            && exists(commentPath)
+            && !existsAfter(commentPath)
+            && (
+              (
+                resource.data.commentsCount > 0
+                && request.resource.data.commentsCount == resource.data.commentsCount - 1
+              )
+              || (
+                resource.data.commentsCount == 0
+                && request.resource.data.commentsCount == 0
+              )
+            )
+            && (
+              isAdmin()
+              || get(commentPath).data.user.id == request.auth.uid
+            )
+          )
+        );
+    }
+
+    function validCommentCreate(postId, commentId) {
+      let postPath = /databases/$(database)/documents/posts/$(postId);
+      let postBefore = get(postPath).data;
+      let postAfter = getAfter(postPath).data;
+      let operation = postAfter.get('commentCountOperation', {});
+      return exists(postPath)
+        && postBefore.get('deleting', false) != true
+        && postAfter.get('deleting', false) != true
+        && postBefore.commentsCount is int
+        && postBefore.commentsCount >= 0
+        && postAfter.commentsCount == postBefore.commentsCount + 1
+        && operation is map
+        && operation.get('action', '') == 'create'
+        && operation.get('commentId', '') == commentId
+        && operation.get('actorId', '') == request.auth.uid;
+    }
+
+    function validCommentDelete(postId, commentId) {
+      let postPath = /databases/$(database)/documents/posts/$(postId);
+      let postBefore = get(postPath).data;
+      let postAfter = getAfter(postPath).data;
+      let operation = postAfter.get('commentCountOperation', {});
+      return exists(postPath)
+        && postBefore.get('deleting', false) != true
+        && postAfter.get('deleting', false) != true
+        && postBefore.commentsCount is int
+        && postBefore.commentsCount >= 0
+        && operation is map
+        && operation.get('action', '') == 'delete'
+        && operation.get('commentId', '') == commentId
+        && operation.get('actorId', '') == request.auth.uid
+        && (
+          (
+            postBefore.commentsCount > 0
+            && postAfter.commentsCount == postBefore.commentsCount - 1
+          )
+          || (
+            postBefore.commentsCount == 0
+            && postAfter.commentsCount == 0
+          )
+        );
+    }
+
+    function canDeleteCommentDuringPostCleanup(postId) {
+      let postPath = /databases/$(database)/documents/posts/$(postId);
+      return exists(postPath)
+        && get(postPath).data.get('deleting', false) == true
+        && getAfter(postPath).data.get('deleting', false) == true
+        && (
+          isAdmin()
+          || resource.data.user.id == request.auth.uid
+          || get(postPath).data.user.id == request.auth.uid
+        );
+    }
+
+    function validPostOwnerUpdate() {
+      return resource.data.user.id == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'content', 'images', 'reelUrl', 'thumbnail', 'platform', 'deleting', 'user'
+        ])
+        && request.resource.data.user.id == resource.data.user.id
+        && request.resource.data.content is string
+        && request.resource.data.content.size() <= 3000
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deleting'])
+          || request.resource.data.deleting == true
+        )
+        && (
+          !resource.data.keys().hasAny(['deleting'])
+          || request.resource.data.get('deleting', false) == true
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['user'])
+          || (
+            request.resource.data.user.diff(resource.data.user).affectedKeys().hasOnly([
+              'name', 'avatar', 'bio'
+            ])
+            && request.resource.data.user.name
+              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.name
+            && request.resource.data.user.avatar
+              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.avatar
+            && request.resource.data.user.bio
+              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.bio
+          )
+        );
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if owns(uid)
+        && validProfile(uid)
+        && request.resource.data.role == 'user'
+        && request.resource.data.followersCount == 0
+        && request.resource.data.followingCount == 0
+        && request.resource.data.postsCount == 0;
+      allow update: if (
+          (owns(uid) || isAdmin())
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'bio', 'avatar', 'role',
+            'followersCount', 'followingCount', 'postsCount',
+            'followingCountOperation', 'postsCountOperation'
+          ])
+          && profileFieldsValid(uid)
+        )
+        || (
+          validExternalFollowersCountUpdate(uid)
+          && profileFieldsValid(uid)
+        );
+      allow delete: if isAdmin();
+
+      match /following/{otherUid} {
+        allow read: if signedIn();
+        allow create: if owns(uid)
+          && uid != otherUid
+          && request.resource.data.keys().hasOnly(['createdAt'])
+          && request.resource.data.createdAt is timestamp
+          && existsAfter(
+            /databases/$(database)/documents/users/$(otherUid)/followers/$(uid)
+          )
+          && (
+            exists(
+              /databases/$(database)/documents/users/$(otherUid)/followers/$(uid)
+            )
+            || followingCountOperationMatches(uid, otherUid, 'follow')
+          );
+        allow delete: if owns(uid)
+          && exists(
+            /databases/$(database)/documents/users/$(otherUid)/followers/$(uid)
+          )
+          && !existsAfter(
+            /databases/$(database)/documents/users/$(otherUid)/followers/$(uid)
+          )
+          && followingCountOperationMatches(uid, otherUid, 'unfollow');
+        allow update: if false;
+      }
+
+      match /followers/{followerUid} {
+        allow read: if signedIn();
+        allow create: if owns(followerUid)
+          && uid != followerUid
+          && request.resource.data.keys().hasOnly(['createdAt'])
+          && request.resource.data.createdAt is timestamp
+          && existsAfter(
+            /databases/$(database)/documents/users/$(followerUid)/following/$(uid)
+          )
+          && (
+            exists(
+              /databases/$(database)/documents/users/$(followerUid)/following/$(uid)
+            )
+            || followingCountOperationMatches(followerUid, uid, 'follow')
+          );
+        allow delete: if owns(followerUid)
+          && exists(
+            /databases/$(database)/documents/users/$(followerUid)/following/$(uid)
+          )
+          && !existsAfter(
+            /databases/$(database)/documents/users/$(followerUid)/following/$(uid)
+          )
+          && followingCountOperationMatches(followerUid, uid, 'unfollow');
+        allow update: if false;
+      }
+
+      match /notifications/{notificationId} {
+        allow read: if owns(uid)
+          && resource.data.type in ['like', 'comment', 'follow'];
+        allow update: if owns(uid)
+          && resource.data.type in ['like', 'comment', 'follow']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+          && request.resource.data.read == true;
+        allow delete: if isAdmin()
+          && resource.data.type in ['like', 'comment', 'follow'];
+      }
+    }
+
+    match /posts/{postId} {
+      allow read: if signedIn();
+      allow create: if canPublish(request.auth.uid)
+        && validPostCreate(request.auth.uid)
+        && validPostCountCreate(request.auth.uid, postId);
+      allow update: if signedIn()
+        && (
+          validPostOwnerUpdate()
+          || validPostLikeCountUpdate(postId)
+          || validPostCommentCountUpdate(postId)
+        );
+      allow delete: if signedIn()
+        && (isAdmin() || resource.data.user.id == request.auth.uid)
+        && resource.data.get('deleting', false) == true
+        && validPostCountDelete(resource.data.user.id, postId);
+
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['text', 'user', 'createdAt'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.createdAt == request.time
+          && validPostAuthor(
+            request.resource.data.user,
+            request.auth.uid
+          )
+          && validCommentCreate(postId, commentId);
+        allow update: if signedIn()
+          && resource.data.user.id == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['user'])
+          && request.resource.data.user.id == resource.data.user.id
+          && request.resource.data.user.diff(resource.data.user).affectedKeys().hasOnly([
+            'name', 'avatar', 'bio'
+          ])
+          && request.resource.data.user.name
+            == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.name
+          && request.resource.data.user.avatar
+            == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.avatar
+          && request.resource.data.user.bio
+            == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.bio;
+        allow delete: if signedIn()
+          && (
+            canDeleteCommentDuringPostCleanup(postId)
+            || (
+              (isAdmin() || resource.data.user.id == request.auth.uid)
+              && validCommentDelete(postId, commentId)
+            )
+          );
+      }
+
+      match /likes/{uid} {
+        allow read: if signedIn();
+        allow create: if owns(uid)
+          && request.resource.data.keys().hasOnly(['createdAt'])
+          && request.resource.data.createdAt == request.time
+          && exists(/databases/$(database)/documents/posts/$(postId))
+          && postAllowsLikeCountChange(postId, 1);
+        allow delete: if signedIn()
+          && exists(/databases/$(database)/documents/posts/$(postId))
+          && (
+            (
+              owns(uid)
+              && (
+                postAllowsLikeCountChange(postId, -1)
+                || (
+                  get(/databases/$(database)/documents/posts/$(postId)).data.likesCount == 0
+                  && getAfter(/databases/$(database)/documents/posts/$(postId)).data.likesCount == 0
+                  && get(/databases/$(database)/documents/posts/$(postId)).data.get('deleting', false) != true
+                  && getAfter(/databases/$(database)/documents/posts/$(postId)).data.get('deleting', false) != true
+                )
+              )
+            )
+            || (
+              get(/databases/$(database)/documents/posts/$(postId)).data.get('deleting', false) == true
+              && (
+                isAdmin()
+                || get(/databases/$(database)/documents/posts/$(postId)).data.user.id == request.auth.uid
+              )
+            )
+          );
+        allow update: if false;
+      }
+    }
+
+    match /teams/{teamId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    match /predio_stats/{statsId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /predio_donations/{donationId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

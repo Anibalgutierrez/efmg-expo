@@ -1,11 +1,6 @@
 import {
-  doc,
-  updateDoc,
-} from 'firebase/firestore';
-
-import {
-  db,
-} from '../../firebase/config';
+  updateUser as updateUserDocument,
+} from './users.service';
 
 type UpdateUserParams = {
 
@@ -27,16 +22,5 @@ export async function updateUser({
   data,
 
 }: UpdateUserParams) {
-
-  const userRef =
-    doc(
-      db,
-      'users',
-      userId
-    );
-
-  await updateDoc(
-    userRef,
-    data
-  );
+  await updateUserDocument(userId, data);
 }

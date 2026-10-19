@@ -65,7 +65,6 @@ import {
   Post,
 } from '../../features/posts/types/post.types';
 import FeedSkeleton from '@/features/posts/components/FeedSkeleton';
-import BotonMundial from '@/components/ui/botonMundial';
 
 import BotonProyecto
   from '../../features/home/components/BotonProyectos';
@@ -93,6 +92,7 @@ export default function HomeScreen() {
 
   const lastScrollY =
     useRef(0);
+
   const [prefetchStartIndex, setPrefetchStartIndex] = useState(0);
 
   const viewabilityConfig = useRef({
@@ -114,7 +114,6 @@ export default function HomeScreen() {
       }
     },
   ).current;
-
 
   const {
 
@@ -285,6 +284,7 @@ export default function HomeScreen() {
           flex: 1,
         }}
       >
+
         {subscriptionError && (
           <View
             style={{
@@ -302,7 +302,6 @@ export default function HomeScreen() {
           </View>
         )}
 
-
         <FlashList
 
           data={posts}
@@ -314,9 +313,9 @@ export default function HomeScreen() {
           renderItem={
             renderItem
           }
+
           viewabilityConfig={viewabilityConfig}
           onViewableItemsChanged={onViewableItemsChanged}
-
 
           // =========================
           // PAGINATION

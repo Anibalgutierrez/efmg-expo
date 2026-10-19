@@ -110,12 +110,15 @@ function PostMediaGrid({
   const imageUrls =
     useMemo(() => {
 
-      return images.map(
-        (image) =>
+      return images
+        .map(
+          (image) =>
 
-          image.medium ||
-          image.thumb
-      );
+            image.original ||
+            image.medium ||
+            image.thumb
+        )
+        .filter((url): url is string => Boolean(url));
 
     }, [images]);
 
@@ -133,7 +136,8 @@ function PostMediaGrid({
     const imageUrl =
 
       images[0].medium ||
-      images[0].thumb;
+      images[0].thumb ||
+      images[0].original;
 
     if (!imageUrl) {
       return;
@@ -209,7 +213,8 @@ function PostMediaGrid({
     const imageUrl =
 
       image.medium ||
-      image.thumb;
+      image.thumb ||
+      image.original;
 
     if (!imageUrl) {
       return null;
@@ -246,6 +251,12 @@ function PostMediaGrid({
             "cover"
 
           transition={80}
+
+          placeholder={
+            image.thumb
+              ? { uri: image.thumb }
+              : undefined
+          }
 
           allowDownscaling
 

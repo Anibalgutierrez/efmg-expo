@@ -1,8 +1,6 @@
-export type NotificationType =
-  | 'like'
-  | 'comment'
-  | 'follow'
-  | 'match';
+export const NOTIFICATION_TYPES = ['like', 'comment', 'follow'] as const;
+
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
 export type Notification = {
 

@@ -1,8 +1,12 @@
 import {
   Stack,
   Redirect,
+  useGlobalSearchParams,
   usePathname,
+  type Href,
 } from 'expo-router';
+
+import { Platform } from 'react-native';
 
 import {
   useEffect,
@@ -26,6 +30,35 @@ import {
   TabBarProvider,
 } from '../context/TabBarContext';
 
+const DEFAULT_AUTHENTICATED_PATH = "/(tabs)";
+
+function getSafeReturnTo(value: string | string[] | undefined): string {
+  const candidate = Array.isArray(value) ? value[0] : value;
+
+  if (!candidate || !candidate.startsWith("/") || candidate.startsWith("//")) {
+    return DEFAULT_AUTHENTICATED_PATH;
+  }
+
+  try {
+    const target = new URL(candidate, "https://efmg.invalid");
+
+    if (target.origin !== "https://efmg.invalid" || target.pathname === "/login") {
+      return DEFAULT_AUTHENTICATED_PATH;
+    }
+
+    return `${target.pathname}${target.search}${target.hash}`;
+  } catch {
+    return DEFAULT_AUTHENTICATED_PATH;
+  }
+}
+
+function getCurrentDestination(pathname: string): string {
+  if (Platform.OS !== "web" || typeof window === "undefined") {
+    return pathname;
+  }
+
+  return `${window.location.pathname}${window.location.search}${window.location.hash}` || pathname;
+}
 // =========================
 // KEEP SPLASH
 // =========================
@@ -46,12 +79,14 @@ export default function RootLayout() {
   const pathname =
     usePathname();
 
+  const { returnTo } = useGlobalSearchParams<{ returnTo?: string | string[] }>();
+
   // =========================
   // INIT AUTH
   // =========================
   useEffect(() => {
 
-    initAuthListener();
+    return initAuthListener();
 
   }, []);
 
@@ -87,10 +122,11 @@ export default function RootLayout() {
     !user &&
     !isAuthRoute
   ) {
+    const destination = getCurrentDestination(pathname);
 
     return (
       <Redirect
-        href="/login"
+        href={`/login?returnTo=${encodeURIComponent(destination)}` as Href}
       />
     );
   }
@@ -102,13 +138,16 @@ export default function RootLayout() {
     user &&
     isAuthRoute
   ) {
+    const destination = getSafeReturnTo(returnTo);
 
     return (
       <Redirect
-        href="/(tabs)"
+        href={destination as Href}
       />
     );
   }
+
+  // =========================
 
   return (
 

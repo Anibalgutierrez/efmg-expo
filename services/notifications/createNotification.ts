@@ -16,7 +16,6 @@ type Params = {
     | 'like'
     | 'comment'
     | 'follow'
-    | 'match';
 
   senderId: string;
 

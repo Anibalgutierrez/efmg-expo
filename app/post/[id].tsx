@@ -9,6 +9,10 @@ import {
 } from 'react';
 
 import {
+  ScrollView,
+} from 'react-native';
+
+import {
   doc,
   onSnapshot,
 } from 'firebase/firestore';
@@ -101,18 +105,28 @@ export default function PostScreen() {
     <Screen>
 
       <Header
-        title="Post"
-
         onBack={() =>
           router.back()
         }
       />
 
-      <Container>
+      <ScrollView
+        style={{
+          flex: 1,
+        }}
+
+        contentContainerStyle={{
+          flexGrow: 1,
+        }}
+
+        showsVerticalScrollIndicator={false}
+      >
 
         {loading ? (
 
-          <Loader />
+          <Container>
+            <Loader />
+          </Container>
 
         ) : post ? (
 
@@ -122,14 +136,16 @@ export default function PostScreen() {
 
         ) : (
 
-          <EmptyState
-            title=
-              "Post no encontrado"
-          />
+          <Container>
+            <EmptyState
+              title=
+                "Post no encontrado"
+            />
+          </Container>
 
         )}
 
-      </Container>
+      </ScrollView>
 
     </Screen>
   );

@@ -14,7 +14,6 @@ type PostsStore = {
   setPosts: (
     posts: Post[]
   ) => void;
-
   mergePosts: (
     posts: Post[]
   ) => void;
@@ -130,6 +129,13 @@ function arePostsEqual(
 
   return (
 
+    prev.type ===
+      next.type &&
+
+    prev.createdAt.isEqual(
+      next.createdAt
+    ) &&
+
     prev.likesCount ===
       next.likesCount &&
 
@@ -145,6 +151,9 @@ function arePostsEqual(
     prev.reelUrl ===
       next.reelUrl &&
 
+    prev.platform ===
+      next.platform &&
+
     prev.user.id ===
       next.user.id &&
 
@@ -153,6 +162,12 @@ function arePostsEqual(
 
     prev.user.avatar ===
       next.user.avatar &&
+
+    prev.user.bio ===
+      next.user.bio &&
+
+    prev.user.role ===
+      next.user.role &&
 
     areImagesEqual(
       prev.images,
@@ -209,88 +224,44 @@ export const usePostsStore =
               )
             );
 
-          let changed =
-            false;
+          const mergedPosts =
+            new Map<string, Post>();
 
-          const mergedTop =
-            incomingPosts.map(
-              (
-                incoming
-              ) => {
+          incomingPosts.forEach(
+            (incoming) => {
+              const existing =
+                existingMap.get(incoming.id);
 
-                const existing =
-                  existingMap.get(
-                    incoming.id
-                  );
+              mergedPosts.set(
+                incoming.id,
+                existing && arePostsEqual(existing, incoming)
+                  ? existing
+                  : incoming,
+              );
+            },
+          );
 
-                if (
-                  !existing
-                ) {
-
-                  changed =
-                    true;
-
-                  return incoming;
-                }
-
-                if (
-
-                  arePostsEqual(
-                    existing,
-                    incoming
-                  )
-
-                ) {
-
-                  return existing;
-                }
-
-                changed =
-                  true;
-
-                return incoming;
+          state.posts.forEach(
+            (post) => {
+              if (!mergedPosts.has(post.id)) {
+                mergedPosts.set(post.id, post);
               }
+            },
+          );
+
+          const finalPosts =
+            [...mergedPosts.values()].sort(
+              (left, right) =>
+                right.createdAt.toMillis() -
+                left.createdAt.toMillis(),
             );
-
-          const incomingIds =
-            new Set(
-
-              incomingPosts.map(
-                (
-                  post
-                ) =>
-
-                  post.id
-              )
-            );
-
-          const remainingPosts =
-            state.posts.filter(
-              (
-                post
-              ) =>
-
-                !incomingIds.has(
-                  post.id
-                )
-            );
-
-          const finalPosts = [
-
-            ...mergedTop,
-
-            ...remainingPosts,
-          ];
 
           if (
-
-            !changed &&
-
-            finalPosts.length ===
-              state.posts.length
-
+            finalPosts.length === state.posts.length &&
+            finalPosts.every(
+              (post, index) => post === state.posts[index],
+            )
           ) {
-
             return state;
           }
 
@@ -544,29 +515,14 @@ export const usePostsStore =
               ) => {
 
                 if (
-
-                  post.id !==
-                  postId
-
+                  post.id !== postId ||
+                  post.commentsCount === commentsCount
                 ) {
-
-                  return post;
-                }
-
-                if (
-
-                  post.commentsCount ===
-                  commentsCount
-
-                ) {
-
                   return post;
                 }
 
                 return {
-
                   ...post,
-
                   commentsCount,
                 };
               }

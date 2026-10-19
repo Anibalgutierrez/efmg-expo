@@ -43,9 +43,7 @@ import {
 import useTheme
 from '../../hooks/useTheme';
 
-import useImagePicker, {
-  PickedImage,
-} from '../../hooks/useImagePicker';
+import useImagePicker, { type PickedImage } from '../../hooks/useImagePicker';
 
 import {
   createPost,
@@ -77,6 +75,15 @@ export default function CreateScreen() {
       (state) => state.user
     );
 
+  const authLoading =
+    useUserStore(
+      (state) => state.loading
+    );
+
+  const canCreatePost =
+    user?.role === 'admin' ||
+    user?.role === 'influencer';
+
   const {
     pickImage,
   } = useImagePicker();
@@ -99,7 +106,7 @@ export default function CreateScreen() {
   const [
     imageUris,
     setImageUris,
-  ] = useState<string[]>(
+  ] = useState<PickedImage[]>(
     []
   );
 
@@ -156,19 +163,12 @@ export default function CreateScreen() {
         return;
       }
 
-      const uris =
-        images.map(
-          (
-            image: PickedImage
-          ) => image.uri
-        );
-
       setImageUris(
         (prev) => [
 
           ...prev,
 
-          ...uris,
+          ...images,
         ].slice(0, 5)
       );
 
@@ -190,7 +190,7 @@ export default function CreateScreen() {
 
           prev.filter(
             (item) =>
-              item !== uri
+              item.uri !== uri
           )
       );
 
@@ -306,11 +306,24 @@ export default function CreateScreen() {
   const handleSubmit =
     useCallback(async () => {
 
-      if (
-        !user ||
-        !userData ||
-        loading
-      ) {
+      if (authLoading || loading) {
+        return;
+      }
+
+      if (!user) {
+        return;
+      }
+
+      if (!canCreatePost) {
+        Alert.alert(
+          'Acceso denegado',
+          'No tienes permiso para publicar.'
+        );
+
+        return;
+      }
+
+      if (!userData) {
         return;
       }
 
@@ -378,12 +391,12 @@ export default function CreateScreen() {
             await Promise.all(
 
               imageUris.map(
-                (
-                  uri
-                ) =>
+                (image) =>
 
                   uploadImage(
-                    uri
+                    image.uri,
+                    image,
+                    user.id,
                   )
               )
             );
@@ -468,6 +481,8 @@ export default function CreateScreen() {
       content,
       getYoutubeThumbnail,
       imageUris,
+      authLoading,
+      canCreatePost,
       loading,
       reelUrl,
       resetForm,
@@ -476,6 +491,42 @@ export default function CreateScreen() {
       user,
       userData,
     ]);
+
+  if (authLoading) {
+    return (
+      <Screen>
+        <Header
+          title="Crear Posts"
+        />
+        <AppText>
+          Verificando acceso...
+        </AppText>
+      </Screen>
+    );
+  }
+
+  if (!user) {
+    return null;
+  }
+
+  if (!canCreatePost) {
+    return (
+      <Screen>
+        <Header
+          title="Crear Posts"
+        />
+        <AppText
+          style={{
+            padding: SPACING.lg,
+            fontSize: 18,
+            textAlign: 'center',
+          }}
+        >
+          No tienes permiso para crear publicaciones.
+        </AppText>
+      </Screen>
+    );
+  }
 
   return (
 
@@ -644,7 +695,7 @@ export default function CreateScreen() {
               >
 
                 {imageUris.map(
-                  (uri) => (
+                  ({ uri }) => (
 
                     <View
                       key={uri}

@@ -1,0 +1,52 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function owns(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return signedIn() && request.auth.token.get('admin', false) == true;
+    }
+
+    function canPublish(uid) {
+      let profileRole = firestore.get(
+        /databases/(default)/documents/users/$(uid)
+      ).data.role;
+      // Match Firestore publication authorization, including the admin claim.
+      return owns(uid)
+        && (
+          profileRole == 'influencer'
+          || (profileRole == 'admin' && isAdmin())
+        );
+    }
+
+    function validImage(maxSize) {
+      return request.resource.size <= maxSize
+        && request.resource.contentType.matches('image/(jpeg|webp)');
+    }
+
+    match /posts/{uid}/{fileName} {
+      allow read: if signedIn();
+      allow create: if canPublish(uid) && validImage(10 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if owns(uid);
+    }
+
+    match /avatars/{uid}/{fileName} {
+      allow read: if signedIn();
+      allow create: if owns(uid) && validImage(2 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if owns(uid);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

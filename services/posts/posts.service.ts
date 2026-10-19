@@ -1,11 +1,12 @@
 import {
-  addDoc,
   collection,
   onSnapshot,
   orderBy,
   query,
   doc,
   getDoc,
+  increment,
+  runTransaction,
 } from 'firebase/firestore';
 
 import {
@@ -25,11 +26,39 @@ const postsRef =
 export async function createPost(
   post: Omit<Post, 'id'>
 ) {
+  const postRef = doc(postsRef);
+  const userRef = doc(db, 'users', post.user.id);
 
-  await addDoc(
-    postsRef,
-    post
-  );
+  await runTransaction(db, async (transaction) => {
+    const userSnapshot = await transaction.get(userRef);
+
+    if (!userSnapshot.exists()) {
+      throw new Error(`User ${post.user.id} does not exist.`);
+    }
+
+    const userData = userSnapshot.data();
+    const canonicalUser: Post['user'] = {
+      id: userSnapshot.id,
+      name: userData.name,
+      avatar: userData.avatar,
+      bio: userData.bio,
+      role: userData.role,
+    } as Post['user'];
+
+    transaction.set(postRef, {
+      ...post,
+      user: canonicalUser,
+    });
+
+    transaction.update(userRef, {
+      postsCount: increment(1),
+      postsCountOperation: {
+        action: 'create',
+        postId: postRef.id,
+        actorId: post.user.id,
+      },
+    });
+  });
 }
 
 export function subscribeToPosts(

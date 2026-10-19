@@ -78,7 +78,7 @@ export default function Input({
                 } else {
     
                   router.push(
-                    '/matches',
+                    '/(tabs)',
                   );
                 }
               }}

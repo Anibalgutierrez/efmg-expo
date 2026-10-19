@@ -2,10 +2,14 @@ import {
   doc,
   collection,
   getDocs,
+  limit,
+  query,
+  runTransaction,
   writeBatch,
 } from 'firebase/firestore';
 
 import {
+  auth,
   db,
 } from '../../firebase/config';
 
@@ -14,10 +18,6 @@ const MAX_BATCH_SIZE = 450;
 export async function deletePost(
   postId: string
 ) {
-
-  // =========================
-  // REFS
-  // =========================
   const commentsRef =
     collection(
       db,
@@ -34,80 +34,101 @@ export async function deletePost(
       'likes'
     );
 
-  // =========================
-  // LOAD PARALLEL
-  // =========================
-  const [
+  const postRef = doc(db, 'posts', postId);
 
-    commentsSnapshot,
+  const authorId = await runTransaction(db, async (transaction) => {
+    const postSnapshot = await transaction.get(postRef);
 
-    likesSnapshot,
+    if (!postSnapshot.exists()) {
+      return null;
+    }
 
-  ] = await Promise.all([
+    const postData = postSnapshot.data();
+    const currentAuthorId = postData.user?.id;
+    if (!currentAuthorId) {
+      throw new Error(`Post ${postId} has no author ID.`);
+    }
 
-    getDocs(
-      commentsRef
-    ),
+    if (postData.deleting !== true) {
+      transaction.update(postRef, {
+        deleting: true,
+      });
+    }
 
-    getDocs(
-      likesRef
-    ),
-  ]);
+    return currentAuthorId;
+  });
 
-  // =========================
-  // ALL DOCS
-  // =========================
-  const docsToDelete = [
-
-    ...commentsSnapshot.docs,
-
-    ...likesSnapshot.docs,
-  ];
-
-  // =========================
-  // SAFETY LIMIT
-  // =========================
-  if (
-    docsToDelete.length >
-    MAX_BATCH_SIZE
-  ) {
-
-    throw new Error(
-      'Post demasiado grande para eliminar en un batch.'
-    );
+  if (!authorId) {
+    return;
   }
 
-  // =========================
-  // BATCH
-  // =========================
-  const batch =
-    writeBatch(db);
+  await deleteCollectionInBatches(commentsRef);
+  await deleteCollectionInBatches(likesRef);
 
-  docsToDelete.forEach(
-    (docItem) => {
-
-      batch.delete(
-        docItem.ref
-      );
+  await runTransaction(db, async (transaction) => {
+    const actorId = auth.currentUser?.uid;
+    if (!actorId) {
+      throw new Error('An authenticated user is required to delete a post.');
     }
-  );
 
-  // =========================
-  // DELETE POST
-  // =========================
-  const postRef =
-    doc(
-      db,
-      'posts',
-      postId
+    const postSnapshot = await transaction.get(postRef);
+
+    if (!postSnapshot.exists()) {
+      return;
+    }
+
+    const postData = postSnapshot.data();
+    if (postData.deleting !== true) {
+      throw new Error(`Post ${postId} is not marked for deletion.`);
+    }
+
+    const currentAuthorId = postData.user?.id;
+    if (!currentAuthorId) {
+      throw new Error(`Post ${postId} has no author ID.`);
+    }
+
+    const userRef = doc(db, 'users', currentAuthorId);
+    const userSnapshot = await transaction.get(userRef);
+
+    if (!userSnapshot.exists()) {
+      throw new Error(`User ${currentAuthorId} does not exist.`);
+    }
+
+    const currentCount = Number(userSnapshot.data().postsCount) || 0;
+
+    transaction.delete(postRef);
+    transaction.update(userRef, {
+      postsCount: Math.max(0, currentCount - 1),
+      postsCountOperation: {
+        action: 'delete',
+        postId,
+        actorId,
+      },
+    });
+  });
+}
+
+async function deleteCollectionInBatches(
+  collectionRef: ReturnType<typeof collection>
+) {
+  while (true) {
+    const snapshot = await getDocs(
+      query(
+        collectionRef,
+        limit(MAX_BATCH_SIZE)
+      )
     );
 
-  batch.delete(
-    postRef
-  );
+    if (snapshot.empty) {
+      return;
+    }
 
-  // =========================
-  // COMMIT
-  // =========================
-  await batch.commit();
+    const batch = writeBatch(db);
+
+    snapshot.docs.forEach((docItem) => {
+      batch.delete(docItem.ref);
+    });
+
+    await batch.commit();
+  }
 }

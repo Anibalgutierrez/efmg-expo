@@ -1,179 +1,157 @@
-import {
-  Platform,
-} from 'react-native';
-
-import {
-  getDownloadURL,
-  ref,
-  uploadBytes,
-} from 'firebase/storage';
-
-import {
-  manipulateAsync,
-  SaveFormat,
-} from 'expo-image-manipulator';
-
-import imageCompression
-from 'browser-image-compression';
-
-import {
-  storage,
-} from '../../firebase/config';
+import { Platform } from 'react-native';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { storage } from '../../firebase/config';
 
 export type UploadedImageSizes = {
-
   original: string;
-
   medium: string;
-
   thumb: string;
 };
 
-async function uploadSingleImage(
-  uri: string,
-  path: string
-) {
+export type ImageDimensions = {
+  width: number;
+  height: number;
+};
 
-  const response =
-    await fetch(uri);
+type ImageVariant = {
+  name: string;
+  maxSide: number;
+  quality: number;
+};
 
-  const blob =
-    await response.blob();
+const POST_VARIANTS: ImageVariant[] = [
+  { name: 'thumb', maxSide: 320, quality: 0.72 },
+  { name: 'medium', maxSide: 900, quality: 0.8 },
+  { name: 'original', maxSide: 1600, quality: 0.84 },
+];
 
-  const storageRef =
-    ref(
-      storage,
-      path
-    );
+const AVATAR_MAX_SIDE = 256;
+const AVATAR_QUALITY = 0.82;
+const CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
-  await uploadBytes(
-    storageRef,
-    blob
-  );
+function createUniqueUploadId() {
+  const random =
+    `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
 
-  return await getDownloadURL(
-    storageRef
-  );
+  return `${Date.now().toString(36)}-${random}`;
 }
 
-// =========================
-// WEB IMAGE COMPRESS
-// =========================
-async function compressWebImage(
-  uri: string
+function getImageFormat() {
+  return Platform.OS === 'web'
+    ? { format: SaveFormat.JPEG, extension: 'jpg', contentType: 'image/jpeg' }
+    : { format: SaveFormat.WEBP, extension: 'webp', contentType: 'image/webp' };
+}
+
+function getResizeAction(
+  dimensions: ImageDimensions,
+  maxSide: number,
 ) {
+  const { width, height } = dimensions;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return [];
+  }
 
-  const response =
-    await fetch(uri);
+  const largestSide = Math.max(width, height);
+  if (largestSide <= maxSide) {
+    return [];
+  }
 
-  const blob =
-    await response.blob();
+  const scale = maxSide / largestSide;
+  const resizedWidth = Math.max(1, Math.round(width * scale));
+  const resizedHeight = Math.max(1, Math.round(height * scale));
 
-  const file =
-    new File(
-
-      [blob],
-
-      'image.jpg',
-
-      {
-        type:
-          blob.type ||
-          'image/jpeg',
-      }
-    );
-
-  return await imageCompression(
-    file,
-
+  return [
     {
-      maxSizeMB: 0.5,
+      resize: width >= height
+        ? { width: resizedWidth }
+        : { height: resizedHeight },
+    },
+  ];
+}
 
-      maxWidthOrHeight: 1600,
+async function createVariant(
+  uri: string,
+  dimensions: ImageDimensions,
+  maxSide: number,
+  quality: number,
+) {
+  const imageFormat = getImageFormat();
 
-      useWebWorker: true,
-    }
+  // Every size is rendered directly from the picked file, avoiding cascaded recompression.
+  const result = await manipulateAsync(
+    uri,
+    getResizeAction(dimensions, maxSide),
+    {
+      compress: quality,
+      format: imageFormat.format,
+    },
   );
+
+  return {
+    ...result,
+    ...imageFormat,
+  };
+}
+
+async function uploadFile(uri: string, path: string, contentType: string) {
+  const response = await fetch(uri);
+  const blob = await response.blob();
+  const storageRef = ref(storage, path);
+
+  await uploadBytes(storageRef, blob, {
+    contentType,
+    cacheControl: CACHE_CONTROL,
+  });
+
+  return getDownloadURL(storageRef);
 }
 
 export async function uploadImage(
   uri: string,
-  folder: string = 'posts'
+  dimensions: ImageDimensions,
+  userId: string,
 ): Promise<UploadedImageSizes> {
+  const uploadId = createUniqueUploadId();
+  const variants: Partial<Record<'original' | 'medium' | 'thumb', string>> = {};
 
-  const filename =
-    `${Date.now()}`;
-
-  // =========================
-  // WEB
-  // =========================
-  if (
-    Platform.OS === 'web'
-  ) {
-
-    const compressedFile =
-      await compressWebImage(
-        uri
-      );
-
-    const storageRef =
-      ref(
-        storage,
-        `${folder}/${filename}.jpg`
-      );
-
-    await uploadBytes(
-      storageRef,
-      compressedFile
+  for (const variant of POST_VARIANTS) {
+    const image = await createVariant(
+      uri,
+      dimensions,
+      variant.maxSide,
+      variant.quality,
     );
 
-    const url =
-      await getDownloadURL(
-        storageRef
-      );
-
-    return {
-      original: url,
-      medium: url,
-      thumb: url,
-    };
+    variants[variant.name as keyof UploadedImageSizes] = await uploadFile(
+      image.uri,
+      `posts/${userId}/${uploadId}_${variant.name}.${image.extension}`,
+      image.contentType,
+    );
   }
 
-  // =========================
-  // MOBILE
-  // =========================
-  const compressed =
-    await manipulateAsync(
-
-      uri,
-
-      [
-        {
-          resize: {
-            width: 1200,
-          },
-        },
-      ],
-
-      {
-        compress: 0.75,
-
-        format:
-          SaveFormat.WEBP,
-      }
-    );
-
-  const url =
-    await uploadSingleImage(
-
-      compressed.uri,
-
-      `${folder}/${filename}.webp`
-    );
-
   return {
-    original: url,
-    medium: url,
-    thumb: url,
+    original: variants.original!,
+    medium: variants.medium!,
+    thumb: variants.thumb!,
   };
+}
+
+export async function uploadAvatar(
+  uri: string,
+  dimensions: ImageDimensions,
+  userId: string,
+): Promise<string> {
+  const image = await createVariant(
+    uri,
+    dimensions,
+    AVATAR_MAX_SIDE,
+    AVATAR_QUALITY,
+  );
+
+  return uploadFile(
+    image.uri,
+    `avatars/${userId}/${createUniqueUploadId()}_avatar.${image.extension}`,
+    image.contentType,
+  );
 }

@@ -1,7 +1,7 @@
 import {
   doc,
   getDoc,
-  setDoc,
+  runTransaction,
   updateDoc,
 } from 'firebase/firestore';
 
@@ -15,13 +15,22 @@ export async function createUser(
   userId: string,
   user: User
 ) {
-  await setDoc(
-    doc(
-      db,
-      'users',
-      userId
-    ),
-    user
+  const userRef = doc(
+    db,
+    'users',
+    userId
+  );
+
+  await runTransaction(
+    db,
+    async (transaction) => {
+      const snapshot =
+        await transaction.get(userRef);
+
+      if (!snapshot.exists()) {
+        transaction.set(userRef, user);
+      }
+    }
   );
 }
 
@@ -45,15 +54,15 @@ export async function getUser(
   }
 
   return {
-  id: snapshot.id,
   ...snapshot.data(),
+  id: snapshot.id,
 } as User;
 }
 
 export async function updateUser(
   userId: string,
   data: Partial<User>
-) {
+): Promise<User> {
   const userRef = doc(
     db,
     'users',
@@ -64,4 +73,14 @@ export async function updateUser(
     userRef,
     data
   );
+
+  const updatedUser = await getUser(userId);
+
+  if (!updatedUser) {
+    throw new Error(
+      `User profile ${userId} could not be loaded after update.`
+    );
+  }
+
+  return updatedUser;
 }

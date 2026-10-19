@@ -16,12 +16,14 @@ export type ReelPlatform =
 
 export type PostImage = {
 
-  original: string;
+  original?: string;
 
-  medium: string;
+  medium?: string;
 
-  thumb: string;
+  thumb?: string;
 };
+
+export type PostAuthor = Pick<User, 'id' | 'name' | 'avatar' | 'bio' | 'role'>;
 
 export type Post = {
 
@@ -45,5 +47,5 @@ export type Post = {
 
   commentsCount: number;
 
-  user: User;
+  user: PostAuthor;
 };

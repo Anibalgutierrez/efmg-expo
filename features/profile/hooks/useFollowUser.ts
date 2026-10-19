@@ -10,8 +10,8 @@ import {
 } from '../../../services/users/follow.service';
 
 import {
-  createNotification,
-} from '../../../services/notifications/notifications.service';
+  getUser,
+} from '../../../services/users/users.service';
 
 import {
   useUserStore,
@@ -24,9 +24,9 @@ export default function useFollowUser(
 
 ) {
 
-  const currentUser =
+  const setUser =
     useUserStore(
-      (state) => state.user
+      (state) => state.setUser
     );
 
   const [
@@ -64,17 +64,17 @@ export default function useFollowUser(
     targetUserId,
   ]);
 
-  async function toggleFollow() {
+  async function toggleFollow(): Promise<boolean> {
 
     if (
       !currentUserId ||
       !targetUserId
     ) {
-      return;
+      return false;
     }
 
     if (loading) {
-      return;
+      return false;
     }
 
     try {
@@ -96,35 +96,14 @@ export default function useFollowUser(
           currentUserId,
           targetUserId
         );
-
-        if (
-          currentUserId !==
-          targetUserId
-        ) {
-
-          await createNotification({
-
-            receiverId:
-              targetUserId,
-
-            type: 'follow',
-
-            senderId:
-              currentUserId,
-
-            senderName:
-              currentUser?.name ||
-              'Usuario',
-
-            senderAvatar:
-              currentUser?.avatar ||
-              '',
-
-            text:
-              'comenzó a seguirte',
-          });
-        }
       }
+
+      const updatedCurrentUser = await getUser(currentUserId);
+      if (updatedCurrentUser) {
+        setUser(updatedCurrentUser);
+      }
+
+      return true;
 
     } catch (error) {
 
@@ -132,6 +111,8 @@ export default function useFollowUser(
         'Follow error:',
         error
       );
+
+      return false;
 
     } finally {
 
