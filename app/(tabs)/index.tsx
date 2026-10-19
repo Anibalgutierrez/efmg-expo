@@ -2,6 +2,7 @@ import {
   useCallback,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 
 import {
@@ -12,7 +13,8 @@ import {
 
 import {
   FlashList,
-  ListRenderItem,
+  type ListRenderItem,
+  type ViewToken,
 } from '@shopify/flash-list';
 
 import {
@@ -34,6 +36,9 @@ import IconButton
 
 import AppText
   from '../../components/ui/AppText';
+
+import AppButton
+  from '../../components/ui/AppButton';
 
 import EmptyState
   from '../../components/ui/EmptyState';
@@ -60,6 +65,11 @@ import {
   Post,
 } from '../../features/posts/types/post.types';
 import FeedSkeleton from '@/features/posts/components/FeedSkeleton';
+import BotonMundial from '@/components/ui/botonMundial';
+
+import BotonProyecto
+  from '../../features/home/components/BotonProyectos';
+
 
 export default function HomeScreen() {
 
@@ -83,6 +93,28 @@ export default function HomeScreen() {
 
   const lastScrollY =
     useRef(0);
+  const [prefetchStartIndex, setPrefetchStartIndex] = useState(0);
+
+  const viewabilityConfig = useRef({
+    itemVisiblePercentThreshold: 35,
+  }).current;
+
+  const onViewableItemsChanged = useRef(
+    ({ viewableItems }: { viewableItems: ViewToken<Post>[] }) => {
+      const lastVisibleIndex = viewableItems.reduce(
+        (maxIndex, token) =>
+          token.isViewable && token.index !== null
+            ? Math.max(maxIndex, token.index)
+            : maxIndex,
+        -1,
+      );
+
+      if (lastVisibleIndex >= 0) {
+        setPrefetchStartIndex(lastVisibleIndex);
+      }
+    },
+  ).current;
+
 
   const {
 
@@ -98,7 +130,13 @@ export default function HomeScreen() {
 
     refreshPosts,
 
-  } = usePosts();
+    subscriptionError,
+
+    retrySubscription,
+
+  } = usePosts({
+    prefetchStartIndex,
+  });
 
   // =========================
   // RENDER ITEM
@@ -201,6 +239,10 @@ export default function HomeScreen() {
 
       <Header
 
+       leftElement={
+    <BotonProyecto />
+  }
+
         rightElement={
 
           <View>
@@ -243,6 +285,23 @@ export default function HomeScreen() {
           flex: 1,
         }}
       >
+        {subscriptionError && (
+          <View
+            style={{
+              padding: 16,
+              gap: 12,
+            }}
+          >
+            <AppText>
+              No se pudieron actualizar las publicaciones: {subscriptionError}
+            </AppText>
+            <AppButton
+              title="Reintentar"
+              onPress={retrySubscription}
+            />
+          </View>
+        )}
+
 
         <FlashList
 
@@ -255,6 +314,9 @@ export default function HomeScreen() {
           renderItem={
             renderItem
           }
+          viewabilityConfig={viewabilityConfig}
+          onViewableItemsChanged={onViewableItemsChanged}
+
 
           // =========================
           // PAGINATION

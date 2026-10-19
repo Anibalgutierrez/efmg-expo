@@ -4,11 +4,11 @@
     "slug": "ef-2.0",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/LogoLobasNegroIco192.png",
+    "icon": "./assets/pwa/icon.png",
     "userInterfaceStyle": "dark",
     "newArchEnabled": false,
     "splash": {
-      "image": "./assets/LogoLobasNegroIco192.png",
+      "image": "./assets/pwa/LogoLobasNegroIco512.png",
       "resizeMode": "contain",
       "backgroundColor": "#0B0F1A"
     },
@@ -17,7 +17,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "foregroundImage": "./assets/LogoLobasNegroIco192.png",
+        "foregroundImage": "./assets/pwa/icon.png",
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
@@ -26,7 +26,7 @@
     "web": {
       "bundler": "metro",
       "output": "static",
-      "favicon": "./assets/icons/icon-light.png",
+      "favicon": "./assets/pwa/favicon.png",
       "lang": "es"
     },
     "plugins": [

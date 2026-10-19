@@ -166,14 +166,14 @@ const styles =
 
     side: {
 
-      width: 40,
+     minWidth: 40,
 
       justifyContent:
         'center',
     },
 
     right: {
-
+      minWidth: 40,
       alignItems:
         'flex-end',
     },

@@ -6,6 +6,7 @@ import {
   Pressable,
   StyleSheet,
   FlatList,
+  ActivityIndicator,
 } from 'react-native';
 
 import {
@@ -28,15 +29,29 @@ import {
   useRouter,
 } from 'expo-router';
 
-import usePosts
-  from '../../features/posts/hooks/usePosts';
+import {
+  doc,
+  getDoc,
+  Timestamp,
+} from 'firebase/firestore';
 
-import useVideoPrefetch
-  from '../../hooks/useVideoPrefetch';
+import {
+  db,
+} from '../../firebase/config';
+
+import {
+  usePostsStore,
+} from '../../features/posts/store/usePostsStore';
 
 import {
   Post,
 } from '../../features/posts/types/post.types';
+
+import AppText
+  from '../../components/ui/AppText';
+
+import AppButton
+  from '../../components/ui/AppButton';
 
 const {
   height: WINDOW_HEIGHT,
@@ -64,6 +79,43 @@ function getEmbedUrl(
     match[1];
 
   return `https://www.youtube.com/embed/${videoId}?autoplay=1&mute=0&controls=0&playsinline=1&rel=0&modestbranding=1`;
+}
+
+function isValidReelPost(
+  value: unknown,
+): value is Post {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+
+  const post = value as Record<string, unknown>;
+  const user = post.user;
+
+  if (!user || typeof user !== 'object') {
+    return false;
+  }
+
+  const author = user as Record<string, unknown>;
+
+  return (
+    typeof post.id === 'string' &&
+    post.type === 'reel' &&
+    typeof post.content === 'string' &&
+    typeof post.reelUrl === 'string' &&
+    getEmbedUrl(post.reelUrl) !== '' &&
+    post.createdAt instanceof Timestamp &&
+    typeof post.likesCount === 'number' &&
+    Number.isFinite(post.likesCount) &&
+    typeof post.commentsCount === 'number' &&
+    Number.isFinite(post.commentsCount) &&
+    typeof author.id === 'string' &&
+    typeof author.name === 'string' &&
+    (author.avatar === undefined || typeof author.avatar === 'string') &&
+    (author.bio === undefined || typeof author.bio === 'string') &&
+    ['admin', 'user', 'influencer', 'collaborator'].includes(
+      String(author.role),
+    )
+  );
 }
 
 // =========================
@@ -177,11 +229,13 @@ const ReelItem = memo(
         }}
       >
 
-        <ReelPlayer
-          embedUrl={
-            embedUrl
-          }
-        />
+        {isActive && (
+          <ReelPlayer
+            embedUrl={
+              embedUrl
+            }
+          />
+        )}
 
       </View>
 
@@ -200,51 +254,146 @@ export default function ReelsScreen() {
   const params =
     useLocalSearchParams();
 
-  const {
-    posts,
-  } = usePosts();
+  const reelId =
+    typeof params.reelId === 'string'
+      ? params.reelId
+      : '';
+
+  const posts =
+    usePostsStore(
+      (state) => state.posts,
+    );
+
+  const [
+    fetchedReel,
+    setFetchedReel,
+  ] = useState<Post | null>(null);
+
+  const [
+    loadingReel,
+    setLoadingReel,
+  ] = useState(true);
+
+  const [
+    reelError,
+    setReelError,
+  ] = useState<string | null>(null);
+
+  const [
+    retryRequest,
+    setRetryRequest,
+  ] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+
+    const cachedReel =
+      usePostsStore.getState().posts.find(
+        (post) => post.id === reelId && isValidReelPost(post),
+      );
+
+    if (cachedReel) {
+      setFetchedReel(null);
+      setLoadingReel(false);
+      setReelError(null);
+      return () => {
+        active = false;
+      };
+    }
+
+    if (!reelId) {
+      setFetchedReel(null);
+      setLoadingReel(false);
+      setReelError('No se indicó un reel válido.');
+      return () => {
+        active = false;
+      };
+    }
+
+    setFetchedReel(null);
+    setLoadingReel(true);
+    setReelError(null);
+
+    getDoc(doc(db, 'posts', reelId))
+      .then((snapshot) => {
+        if (!active) {
+          return;
+        }
+
+        if (!snapshot.exists()) {
+          throw new Error('No se encontró el reel solicitado.');
+        }
+
+        const candidate = {
+          ...snapshot.data(),
+          id: snapshot.id,
+        };
+
+        if (!isValidReelPost(candidate)) {
+          throw new Error('La publicación solicitada no es un reel válido.');
+        }
+
+        setFetchedReel(candidate);
+      })
+      .catch((error: unknown) => {
+        if (!active) {
+          return;
+        }
+
+        setReelError(
+          error instanceof Error
+            ? error.message
+            : 'No se pudo cargar el reel solicitado.',
+        );
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingReel(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reelId, retryRequest]);
+
+  const retryReelLoad = useCallback(() => {
+    setReelError(null);
+    setLoadingReel(true);
+    setRetryRequest((request) => request + 1);
+  }, []);
 
   // =========================
   // FILTER REELS
   // =========================
   const reels =
     useMemo(
-      () =>
+      () => {
+        const validReels = posts.filter(isValidReelPost);
+        const requestedReel =
+          fetchedReel?.id === reelId
+            ? fetchedReel
+            : null;
 
-        posts.filter(
-          (post) =>
-            post.type ===
-            'reel'
-        ),
+        if (
+          requestedReel &&
+          !validReels.some((post) => post.id === requestedReel.id)
+        ) {
+          validReels.push(requestedReel);
+        }
 
-      [posts]
+        return validReels.sort(
+          (left, right) =>
+            right.createdAt.toMillis() - left.createdAt.toMillis(),
+        );
+      },
+
+      [fetchedReel, posts, reelId],
     );
-
-  // =========================
-  // PREFETCH
-  // =========================
-  const videoUrls =
-    reels
-      .map(
-        (reel) =>
-          reel.reelUrl
-      )
-      .filter(
-        Boolean
-      ) as string[];
-
-  useVideoPrefetch(
-    videoUrls
-  );
 
   // =========================
   // INITIAL INDEX
   // =========================
-  const reelId =
-    typeof params.reelId ===
-      'string'
-      ? params.reelId
-      : '';
 
   const initialIndex =
     useMemo(() => {
@@ -289,6 +438,20 @@ export default function ReelsScreen() {
     useRef<any>(
       null
     );
+
+  useEffect(() => {
+    if (loadingReel || initialIndex < 0 || reels.length === 0) {
+      return;
+    }
+
+    setActiveIndex(initialIndex);
+    requestAnimationFrame(() => {
+      listRef.current?.scrollToIndex({
+        index: initialIndex,
+        animated: false,
+      });
+    });
+  }, [initialIndex, loadingReel, reels.length]);
 
   // =========================
   // VIEWABILITY
@@ -362,6 +525,10 @@ export default function ReelsScreen() {
       []
     );
 
+  const isLoadingRequestedReel =
+    loadingReel ||
+    (!reelError && !reels.some((post) => post.id === reelId));
+
   return (
 
     <View
@@ -371,6 +538,9 @@ export default function ReelsScreen() {
     >
 
       <FlatList
+        style={{
+          display: isLoadingRequestedReel || reelError ? 'none' : 'flex',
+        }}
         ref={listRef}
 
         data={reels}
@@ -432,6 +602,33 @@ export default function ReelsScreen() {
         })}
       />
 
+      {(isLoadingRequestedReel || reelError) && (
+        <View style={styles.loadState}>
+          {isLoadingRequestedReel ? (
+            <ActivityIndicator
+              size="large"
+              color="white"
+            />
+          ) : (
+            <>
+              <AppText
+                style={{
+                  color: 'white',
+                  textAlign: 'center',
+                  marginBottom: 16,
+                }}
+              >
+                {reelError}
+              </AppText>
+              <AppButton
+                title="Reintentar"
+                onPress={retryReelLoad}
+              />
+            </>
+          )}
+        </View>
+      )}
+
       {/* BACK BUTTON */}
       <View
         style={{
@@ -489,6 +686,14 @@ const styles =
 
       zIndex:
         999,
+    },
+
+    loadState: {
+      ...StyleSheet.absoluteFillObject,
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: 24,
+      backgroundColor: 'black',
     },
 
     backButton: {

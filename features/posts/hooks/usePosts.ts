@@ -31,11 +31,20 @@ import {
 } from '../store/usePostsStore';
 
 import useImagePrefetch
-from '../../../hooks/useImagePrefetch';
+from './useImagePrefetch';
 
 const PAGE_SIZE = 10;
+const PREFETCH_POST_COUNT = 3;
 
-export default function usePosts() {
+export default function usePosts(
+  {
+    prefetchImages = true,
+    prefetchStartIndex = 0,
+  }: {
+    prefetchImages?: boolean;
+    prefetchStartIndex?: number;
+  } = {}
+) {
 
   const posts =
     usePostsStore(
@@ -79,6 +88,18 @@ export default function usePosts() {
   ] = useState(
     true,
   );
+
+  const [
+    subscriptionError,
+    setSubscriptionError,
+  ] = useState<string | null>(
+    null,
+  );
+
+  const [
+    subscriptionRetry,
+    setSubscriptionRetry,
+  ] = useState(0);
 
   const lastDocRef =
     useRef<
@@ -302,19 +323,19 @@ export default function usePosts() {
   useEffect(
     () => {
 
+      let active = true;
+      setSubscriptionError(null);
+
       const q =
         query(
-
           collection(
             db,
             'posts',
           ),
-
           orderBy(
             'createdAt',
             'desc',
           ),
-
           limit(
             PAGE_SIZE,
           ),
@@ -322,21 +343,18 @@ export default function usePosts() {
 
       const unsubscribe =
         onSnapshot(
-
           q,
-
-          (
-            snapshot,
-          ) => {
+          (snapshot) => {
+            if (!active) {
+              return;
+            }
 
             const fetchedPosts =
               serializePosts(
                 snapshot,
               );
 
-            setPosts(
-              fetchedPosts,
-            );
+            setPosts(fetchedPosts);
 
             lastDocRef.current =
               snapshot.docs[
@@ -344,7 +362,6 @@ export default function usePosts() {
               ] || null;
 
             setHasMore(
-
               snapshot.docs.length >=
               PAGE_SIZE,
             );
@@ -352,20 +369,31 @@ export default function usePosts() {
             setLoading(
               false,
             );
+            setSubscriptionError(null);
+          },
+          (error) => {
+            if (!active) {
+              return;
+            }
+
+            setLoading(false);
+            setSubscriptionError(
+              error.message || 'No se pudieron cargar las publicaciones.',
+            );
           },
         );
 
-      return unsubscribe;
+      return () => {
+        active = false;
+        unsubscribe();
+      };
     },
-
     [
-
       serializePosts,
-
       setPosts,
+      subscriptionRetry,
     ],
   );
-
   // =========================
   // PREFETCH IMAGES
   // =========================
@@ -374,44 +402,48 @@ export default function usePosts() {
     useMemo(
       () => {
 
-        return posts
-          .flatMap(
+        if (!prefetchImages) {
+          return [];
+        }
 
-            (
-              post,
-            ) => [
+        const startIndex = Math.max(0, Math.floor(prefetchStartIndex) + 1);
+        const nearbyPosts = posts.slice(
+          startIndex,
+          startIndex + PREFETCH_POST_COUNT,
+        );
 
-              post.user?.avatar,
-
-              ...(post.images || [])
-                .map(
-
-                  (
-                    img,
-                  ) =>
-
-                    img.medium ||
-                    img.original ||
-                    img.thumb,
-                ),
-
-              post.thumbnail,
-            ],
-          )
-
-          .filter(
-            Boolean,
-          ) as string[];
+        return nearbyPosts
+          .flatMap((post) => [
+            ...(post.images || []).map(
+              (image) => image.thumb || image.medium || image.original,
+            ),
+            post.type === 'reel' ? post.thumbnail : undefined,
+          ])
+          .filter((url): url is string => Boolean(url));
       },
 
       [
         posts,
+        prefetchImages,
+        prefetchStartIndex,
       ],
     );
 
-  useImagePrefetch(
-    imageUrls,
-  );
+  const retryImagePrefetch =
+    useImagePrefetch(
+      imageUrls,
+    );
+
+  const retrySubscription =
+    useCallback(
+      () => {
+        setSubscriptionError(null);
+        setLoading(posts.length === 0);
+        setSubscriptionRetry((retry) => retry + 1);
+        retryImagePrefetch();
+      },
+      [posts.length, retryImagePrefetch],
+    );
 
   return {
 
@@ -428,5 +460,9 @@ export default function usePosts() {
     loadMorePosts,
 
     refreshPosts,
+
+    subscriptionError,
+
+    retrySubscription,
   };
 }

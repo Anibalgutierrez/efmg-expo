@@ -223,11 +223,6 @@ export default function EditProfileScreen() {
         }
       );
 
-      console.log(
-  'NEW AVATAR:',
-  avatarUrl
-);
-
       // =========================
       // SYNC FIRESTORE POSTS
       // =========================

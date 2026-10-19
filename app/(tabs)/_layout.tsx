@@ -109,30 +109,8 @@ export default function TabsLayout() {
         }}
       />
 
-      {/* MATCHES */}
-      <Tabs.Screen
-        name="matches/index"
 
-        options={{
 
-          title: 'Partidos',
-
-          headerShown: false,
-
-          tabBarIcon: ({
-            color,
-            size,
-          }) => (
-
-            <Ionicons
-              name="football"
-              size={size}
-              color={color}
-            />
-
-          ),
-        }}
-      />
 
 
       {/* CREATE */}
@@ -162,13 +140,13 @@ export default function TabsLayout() {
         }}
       />
 
-      {/* PREDIO */}
+      {/* CATEGORIAS */}
       <Tabs.Screen
-        name="predio"
+        name="categorias"
 
         options={{
 
-          title: 'Predio',
+          title: 'Categorías',
 
           tabBarIcon: ({
             color,

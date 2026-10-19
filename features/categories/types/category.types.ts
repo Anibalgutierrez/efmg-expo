@@ -1,12 +1,8 @@
+export type Position = "ARQ" | "DEF" | "VOL" | "DEL";
+
 export interface Category {
-
   id: string;
-
   name: string;
-
-  year: number;
-
-  slug: string;
-
-  createdAt: any;
+  coach: string;
+  formation: string;
 }
