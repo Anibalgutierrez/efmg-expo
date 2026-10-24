@@ -66,6 +66,95 @@ async function seedUser(id, role = 'user') {
   });
 }
 
+async function seedFamilyModuleData() {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const now = new Date();
+
+    for (const familyId of ['family-a', 'family-b']) {
+      await setDoc(doc(db, 'families', familyId), {
+        id: familyId,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+        createdBy: 'admin',
+      });
+    }
+    await setDoc(doc(db, 'families', 'family-archived'), {
+      id: 'family-archived',
+      status: 'archived',
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'admin',
+    });
+
+    await setDoc(doc(db, 'families', 'family-a', 'familyGuardianLinks', 'guardian-a'), {
+      id: 'guardian-a',
+      familyId: 'family-a',
+      guardianId: 'guardian-a',
+      relationship: 'parent',
+      status: 'active',
+      createdAt: now,
+      createdBy: 'admin',
+    });
+    await setDoc(doc(db, 'families', 'family-b', 'familyGuardianLinks', 'guardian-a'), {
+      id: 'guardian-a',
+      familyId: 'family-b',
+      guardianId: 'guardian-a',
+      relationship: 'parent',
+      status: 'revoked',
+      createdAt: now,
+      createdBy: 'admin',
+    });
+    await setDoc(doc(db, 'families', 'family-a', 'familyGuardianLinks', 'guardian-disabled'), {
+      id: 'guardian-disabled',
+      familyId: 'family-a',
+      guardianId: 'guardian-disabled',
+      relationship: 'parent',
+      status: 'active',
+      createdAt: now,
+      createdBy: 'admin',
+    });
+
+    for (const [studentId, familyId] of [
+      ['student-a', 'family-a'],
+      ['student-b', 'family-b'],
+    ]) {
+      await setDoc(doc(db, 'administrativeStudents', studentId), {
+        id: studentId,
+        familyId,
+        firstName: `Student ${studentId}`,
+        lastName: 'Test',
+        categoryId: 'cat2017',
+        status: 'active',
+        enrollmentDate: now,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: 'admin',
+      });
+    }
+
+    await setDoc(doc(db, 'guardians', 'guardian-a'), {
+      id: 'guardian-a',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'admin',
+    });
+    await setDoc(doc(db, 'guardians', 'guardian-disabled'), {
+      id: 'guardian-disabled',
+      status: 'disabled',
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'admin',
+    });
+    await setDoc(doc(db, 'familyAccounts', 'family-a'), {
+      familyId: 'family-a',
+      balance: 12000,
+    });
+  });
+}
+
 async function createPostWithCount(db, uid, postId, postData) {
   const userRef = doc(db, 'users', uid);
   const postRef = doc(db, 'posts', postId);
@@ -1528,4 +1617,301 @@ test('Storage post uploads require a publish role but own avatar uploads remain 
     image,
     { contentType: 'image/jpeg' },
   ));
+});
+
+test('family and student reads require an active guardian link and private writes require admin claim', async () => {
+  await seedUser('guardian-a');
+  await seedUser('guardian-b');
+  await seedUser('ordinary');
+  await seedFamilyModuleData();
+
+  const linkedGuardianDb = testEnv.authenticatedContext('guardian-a').firestore();
+  const unlinkedGuardianDb = testEnv.authenticatedContext('guardian-b').firestore();
+  const disabledGuardianDb = testEnv.authenticatedContext('guardian-disabled').firestore();
+  const ordinaryDb = testEnv.authenticatedContext('ordinary').firestore();
+  const anonymousDb = testEnv.unauthenticatedContext().firestore();
+  const adminDb = testEnv.authenticatedContext('admin', { admin: true }).firestore();
+
+  await assertSucceeds(getDoc(doc(linkedGuardianDb, 'families', 'family-a')));
+  await assertSucceeds(getDoc(doc(linkedGuardianDb, 'administrativeStudents', 'student-a')));
+  await assertSucceeds(getDoc(doc(linkedGuardianDb, 'families', 'family-a', 'familyGuardianLinks', 'guardian-a')));
+  await assertSucceeds(getDoc(doc(linkedGuardianDb, 'guardians', 'guardian-a')));
+
+  await assertFails(getDoc(doc(unlinkedGuardianDb, 'families', 'family-a')));
+  await assertFails(getDoc(doc(unlinkedGuardianDb, 'administrativeStudents', 'student-a')));
+  await assertFails(getDoc(doc(linkedGuardianDb, 'families', 'family-b')));
+  await assertFails(getDoc(doc(linkedGuardianDb, 'administrativeStudents', 'student-b')));
+  await assertFails(getDoc(doc(disabledGuardianDb, 'families', 'family-a')));
+  await assertFails(getDoc(doc(disabledGuardianDb, 'administrativeStudents', 'student-a')));
+  await assertFails(getDoc(doc(anonymousDb, 'families', 'family-a')));
+  await assertFails(getDoc(doc(anonymousDb, 'administrativeStudents', 'student-a')));
+
+  await assertFails(setDoc(
+    doc(ordinaryDb, 'families', 'family-a', 'familyGuardianLinks', 'ordinary'),
+    {
+      id: 'ordinary',
+      familyId: 'family-a',
+      guardianId: 'ordinary',
+      relationship: 'parent',
+      status: 'active',
+      createdAt: serverTimestamp(),
+      createdBy: 'ordinary',
+    },
+  ));
+  await assertFails(updateDoc(
+    doc(linkedGuardianDb, 'families', 'family-a', 'familyGuardianLinks', 'guardian-a'),
+    { status: 'revoked' },
+  ));
+  await assertFails(updateDoc(
+    doc(linkedGuardianDb, 'administrativeStudents', 'student-a'),
+    { categoryId: 'cat2016' },
+  ));
+  await assertFails(updateDoc(
+    doc(linkedGuardianDb, 'administrativeStudents', 'student-a'),
+    { balance: 0 },
+  ));
+  await assertFails(getDoc(doc(linkedGuardianDb, 'familyAccounts', 'family-a')));
+  await assertFails(updateDoc(doc(linkedGuardianDb, 'familyAccounts', 'family-a'), {
+    balance: 0,
+  }));
+
+  await assertSucceeds(setDoc(doc(adminDb, 'families', 'family-admin-created'), {
+    id: 'family-admin-created',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
+  await assertSucceeds(setDoc(doc(adminDb, 'administrativeStudents', 'student-admin-created'), {
+    id: 'student-admin-created',
+    familyId: 'family-admin-created',
+    firstName: 'Test',
+    lastName: 'Student',
+    categoryId: 'cat2017',
+    status: 'active',
+    enrollmentDate: serverTimestamp(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
+
+  const makeStudent = (id, familyId) => ({
+    id,
+    familyId,
+    firstName: 'Test',
+    lastName: 'Student',
+    categoryId: 'cat2017',
+    status: 'active',
+    enrollmentDate: serverTimestamp(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  });
+
+  await assertFails(setDoc(
+    doc(adminDb, 'administrativeStudents', 'student-missing-family'),
+    makeStudent('student-missing-family', 'family-missing'),
+  ));
+  await assertFails(setDoc(
+    doc(adminDb, 'administrativeStudents', 'student-archived-family'),
+    makeStudent('student-archived-family', 'family-archived'),
+  ));
+
+  const existingStudentRef = doc(adminDb, 'administrativeStudents', 'student-a');
+  await assertFails(updateDoc(existingStudentRef, {
+    familyId: 'family-missing',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(existingStudentRef, {
+    familyId: 'family-archived',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(existingStudentRef, {
+    familyId: 'family-b',
+    updatedAt: serverTimestamp(),
+  }));
+
+  await assertFails(setDoc(
+    doc(ordinaryDb, 'administrativeStudents', 'student-ordinary-create'),
+    makeStudent('student-ordinary-create', 'family-a'),
+  ));
+  await assertFails(updateDoc(
+    doc(ordinaryDb, 'administrativeStudents', 'student-a'),
+    {
+      familyId: 'family-b',
+      updatedAt: serverTimestamp(),
+    },
+  ));
+});
+
+test('guardian profiles and family links require admin claim and valid existing references', async () => {
+  await seedUser('guardian-a');
+  await seedUser('guardian-b');
+  await seedUser('ordinary');
+  await seedFamilyModuleData();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'guardians', 'guardian-b'), {
+      id: 'guardian-b',
+      status: 'active',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      createdBy: 'admin',
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext('admin', { admin: true }).firestore();
+  const ordinaryDb = testEnv.authenticatedContext('ordinary').firestore();
+  const guardianId = 'guardian-record-b';
+  const guardianRef = doc(adminDb, 'guardians', guardianId);
+
+  await assertSucceeds(setDoc(guardianRef, {
+    id: guardianId,
+    firstName: 'Patricia',
+    lastName: 'Gomez',
+    phone: '+54 9 11 1234-5678',
+    email: 'PATRICIA@example.com',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
+  await assertSucceeds(updateDoc(guardianRef, {
+    firstName: 'Patricia Elena',
+    phone: '11-1234-5678',
+    email: 'patricia@example.com',
+    status: 'inactive',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(guardianRef, {
+    status: 'active',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(getDoc(doc(ordinaryDb, 'guardians', guardianId)));
+
+  await assertFails(setDoc(doc(adminDb, 'guardians', 'guardian-missing-name'), {
+    id: 'guardian-missing-name',
+    lastName: 'Gomez',
+    phone: '1112345678',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
+  await assertFails(setDoc(doc(adminDb, 'guardians', 'guardian-invalid-phone'), {
+    id: 'guardian-invalid-phone',
+    firstName: 'Patricia',
+    lastName: 'Gomez',
+    phone: 'call-me',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
+  await assertFails(setDoc(doc(adminDb, 'guardians', 'guardian-invalid-email'), {
+    id: 'guardian-invalid-email',
+    firstName: 'Patricia',
+    lastName: 'Gomez',
+    phone: '1112345678',
+    email: 'not-an-email',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
+  await assertFails(setDoc(doc(adminDb, 'guardians', 'guardian-extra-family-field'), {
+    id: 'guardian-extra-family-field',
+    firstName: 'Patricia',
+    lastName: 'Gomez',
+    phone: '1112345678',
+    familyId: 'family-a',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
+  await assertFails(setDoc(doc(ordinaryDb, 'guardians', 'ordinary'), {
+    id: 'ordinary',
+    firstName: 'Ordinary',
+    lastName: 'User',
+    phone: '1112345678',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    createdBy: 'ordinary',
+  }));
+  await assertFails(updateDoc(doc(ordinaryDb, 'guardians', guardianId), {
+    status: 'disabled',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(adminDb, 'guardians', 'guardian-b'), {
+    status: 'disabled',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(doc(adminDb, 'guardians', 'guardian-b'), {
+    status: 'active',
+    updatedAt: serverTimestamp(),
+  }));
+
+  const linkRef = doc(adminDb, 'families', 'family-a', 'familyGuardianLinks', 'guardian-b');
+  const validLink = {
+    id: 'guardian-b',
+    familyId: 'family-a',
+    guardianId: 'guardian-b',
+    relationship: 'parent',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    createdBy: 'admin',
+  };
+  await assertSucceeds(setDoc(linkRef, validLink));
+  await assertFails(setDoc(
+    doc(ordinaryDb, 'families', 'family-a', 'familyGuardianLinks', 'guardian-b'),
+    validLink,
+  ));
+  await assertSucceeds(updateDoc(linkRef, { status: 'revoked' }));
+  await assertFails(updateDoc(
+    doc(ordinaryDb, 'families', 'family-a', 'familyGuardianLinks', 'guardian-b'),
+    { status: 'active' },
+  ));
+
+  await assertFails(setDoc(
+    doc(ordinaryDb, 'families', 'family-a', 'familyGuardianLinks', 'ordinary'),
+    {
+      ...validLink,
+      id: 'ordinary',
+      guardianId: 'ordinary',
+      createdBy: 'ordinary',
+    },
+  ));
+  await assertFails(setDoc(
+    doc(adminDb, 'families', 'missing-family', 'familyGuardianLinks', 'guardian-b'),
+    { ...validLink, familyId: 'missing-family' },
+  ));
+  await assertFails(setDoc(
+    doc(adminDb, 'families', 'family-a', 'familyGuardianLinks', 'missing-guardian'),
+    { ...validLink, id: 'missing-guardian', guardianId: 'missing-guardian' },
+  ));
+  await assertFails(setDoc(
+    doc(adminDb, 'families', 'family-a', 'familyGuardianLinks', 'guardian-b-mismatch'),
+    { ...validLink, id: 'guardian-b-mismatch' },
+  ));
+  await assertFails(updateDoc(linkRef, {
+    guardianId: 'ordinary',
+  }));
+
+  const disabledGuardianLinkRef = doc(
+    adminDb,
+    'families',
+    'family-a',
+    'familyGuardianLinks',
+    'guardian-disabled',
+  );
+  await assertFails(setDoc(disabledGuardianLinkRef, {
+    id: 'guardian-disabled',
+    familyId: 'family-a',
+    guardianId: 'guardian-disabled',
+    relationship: 'parent',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    createdBy: 'admin',
+  }));
 });

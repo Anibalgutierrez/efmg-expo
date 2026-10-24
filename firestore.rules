@@ -29,6 +29,170 @@ service cloud.firestore {
       return signedIn() && request.auth.token.get('admin', false) == true;
     }
 
+    function hasActiveFamilyGuardianLink(familyId) {
+      let linkPath = /databases/$(database)/documents/families/$(familyId)/familyGuardianLinks/$(request.auth.uid);
+      let guardianPath = /databases/$(database)/documents/guardians/$(request.auth.uid);
+      return signedIn()
+        && exists(linkPath)
+        && get(linkPath).data.familyId == familyId
+        && get(linkPath).data.guardianId == request.auth.uid
+        && get(linkPath).data.status == 'active'
+        && exists(guardianPath)
+        && get(guardianPath).data.status == 'active';
+    }
+
+    function validFamily(familyId) {
+      return request.resource.data.keys().hasAll([
+          'id', 'status', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'status', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.id == familyId
+        && request.resource.data.status in ['active', 'archived']
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.createdBy is string
+        && request.resource.data.createdBy.size() > 0;
+    }
+
+    function isActiveFamily(familyId) {
+      let familyPath = /databases/$(database)/documents/families/$(familyId);
+      return exists(familyPath)
+        && get(familyPath).data.status == 'active';
+    }
+
+    function validGuardian(guardianId) {
+      return request.resource.data.keys().hasAll([
+          'id', 'firstName', 'lastName', 'phone', 'status',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'firstName', 'lastName', 'phone', 'email', 'status',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.id == guardianId
+        && request.resource.data.firstName is string
+        && request.resource.data.firstName.size() > 0
+        && request.resource.data.firstName.size() <= 100
+        && request.resource.data.lastName is string
+        && request.resource.data.lastName.size() > 0
+        && request.resource.data.lastName.size() <= 100
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 7
+        && request.resource.data.phone.size() <= 30
+        && request.resource.data.phone.matches('^[+0-9(). -]+$')
+        && request.resource.data.phone.matches('.*[0-9].*')
+        && (
+          !request.resource.data.keys().hasAny(['email'])
+          || (
+            request.resource.data.email is string
+            && request.resource.data.email.size() >= 3
+            && request.resource.data.email.size() <= 254
+            && request.resource.data.email.matches('^[^ @]+@[^ @]+[.][^ @]+$')
+          )
+        )
+        && request.resource.data.status in ['active', 'inactive']
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.createdBy is string
+        && request.resource.data.createdBy.size() > 0;
+    }
+
+    function validLegacyGuardianUpdate(guardianId) {
+      return !resource.data.keys().hasAny([
+          'firstName', 'lastName', 'phone', 'email'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id', 'status', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'status', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.id == guardianId
+        && request.resource.data.status in ['active', 'inactive', 'disabled']
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.createdBy is string
+        && request.resource.data.createdBy.size() > 0;
+    }
+
+    function validFamilyGuardianLink(familyId, guardianId) {
+      let familyPath = /databases/$(database)/documents/families/$(familyId);
+      let guardianPath = /databases/$(database)/documents/guardians/$(guardianId);
+      return request.resource.data.keys().hasAll([
+          'id', 'familyId', 'guardianId', 'relationship',
+          'status', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'familyId', 'guardianId', 'relationship',
+          'status', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.id == guardianId
+        && request.resource.data.familyId == familyId
+        && request.resource.data.guardianId == guardianId
+        && request.resource.data.relationship is string
+        && request.resource.data.relationship.size() > 0
+        && request.resource.data.relationship.size() <= 80
+        && request.resource.data.status in ['active', 'revoked']
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.createdBy is string
+        && request.resource.data.createdBy.size() > 0
+        && existsAfter(familyPath)
+        && existsAfter(guardianPath)
+        && (
+          request.resource.data.status != 'active'
+          || (
+            getAfter(familyPath).data.status == 'active'
+            && getAfter(guardianPath).data.status == 'active'
+          )
+        );
+    }
+
+    function validAdministrativeStudent(studentId) {
+      return request.resource.data.keys().hasAll([
+          'id', 'familyId', 'firstName', 'lastName', 'categoryId',
+          'status', 'enrollmentDate', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'familyId', 'firstName', 'lastName', 'categoryId',
+          'status', 'enrollmentDate', 'withdrawalDate', 'sportsPlayerId',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && request.resource.data.id == studentId
+        && request.resource.data.familyId is string
+        && request.resource.data.familyId.size() > 0
+        && request.resource.data.familyId.size() <= 140
+        && request.resource.data.familyId.matches('^[^/]+$')
+        && request.resource.data.firstName is string
+        && request.resource.data.firstName.size() > 0
+        && request.resource.data.firstName.size() <= 100
+        && request.resource.data.lastName is string
+        && request.resource.data.lastName.size() > 0
+        && request.resource.data.lastName.size() <= 100
+        && request.resource.data.categoryId is string
+        && request.resource.data.categoryId.size() > 0
+        && request.resource.data.categoryId.size() <= 100
+        && request.resource.data.status in ['active', 'withdrawn', 'archived']
+        && request.resource.data.enrollmentDate is timestamp
+        && (
+          !request.resource.data.keys().hasAny(['withdrawalDate'])
+          || request.resource.data.withdrawalDate is timestamp
+        )
+        && (
+          !request.resource.data.keys().hasAny(['sportsPlayerId'])
+          || (
+            request.resource.data.sportsPlayerId is string
+            && request.resource.data.sportsPlayerId.size() > 0
+            && request.resource.data.sportsPlayerId.size() <= 160
+          )
+        )
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.createdBy is string
+        && request.resource.data.createdBy.size() > 0;
+    }
+
     function validProfile(uid) {
       return request.resource.data.keys().hasAll([
           'id', 'name', 'avatar', 'bio',
@@ -580,6 +744,84 @@ service cloud.firestore {
         allow delete: if isAdmin()
           && resource.data.type in ['like', 'comment', 'follow'];
       }
+    }
+
+    match /families/{familyId} {
+      allow read: if isAdmin() || hasActiveFamilyGuardianLink(familyId);
+      allow create: if isAdmin()
+        && validFamily(familyId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && validFamily(familyId)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+
+      match /familyGuardianLinks/{guardianId} {
+        allow read: if isAdmin()
+          || (
+            signedIn()
+            && guardianId == request.auth.uid
+            && resource.data.guardianId == request.auth.uid
+          );
+        allow create: if isAdmin()
+          && validFamilyGuardianLink(familyId, guardianId)
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time;
+        allow update: if isAdmin()
+          && validFamilyGuardianLink(familyId, guardianId)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.createdBy == resource.data.createdBy;
+        allow delete: if false;
+      }
+    }
+
+    match /guardians/{guardianId} {
+      allow read: if isAdmin() || (signedIn() && guardianId == request.auth.uid);
+      allow create: if isAdmin()
+        && validGuardian(guardianId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && (
+          (
+            request.resource.data.keys().hasAll([
+              'id', 'firstName', 'lastName', 'phone', 'status',
+              'createdAt', 'updatedAt', 'createdBy'
+            ])
+            && validGuardian(guardianId)
+          )
+          || validLegacyGuardianUpdate(guardianId)
+        )
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /administrativeStudents/{studentId} {
+      allow read: if isAdmin()
+        || hasActiveFamilyGuardianLink(resource.data.familyId);
+      allow create: if isAdmin()
+        && validAdministrativeStudent(studentId)
+        && isActiveFamily(request.resource.data.familyId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && validAdministrativeStudent(studentId)
+        && (
+          request.resource.data.familyId == resource.data.familyId
+          || isActiveFamily(request.resource.data.familyId)
+        )
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
     }
 
     match /posts/{postId} {

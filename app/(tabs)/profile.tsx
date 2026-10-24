@@ -57,6 +57,9 @@ export default function ProfileScreen() {
       (state) => state.user
     );
 
+  const canAccessAdministration =
+    user?.role === 'admin';
+
   const clearUser =
     useUserStore(
       (state) => state.clearUser
@@ -322,6 +325,15 @@ export default function ProfileScreen() {
                     )
                   }
                 />
+
+                {canAccessAdministration && (
+                  <AppButton
+                    title="Administración"
+                    onPress={() =>
+                      router.push('/admin')
+                    }
+                  />
+                )}
 
                 <AppButton
                   title=

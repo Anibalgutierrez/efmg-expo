@@ -8,6 +8,8 @@ export interface Player {
 
   id: string;
 
+  legacyId?: string;
+
   firstName: string;
 
   lastName: string;
