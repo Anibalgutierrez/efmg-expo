@@ -11,6 +11,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 
 import {
   auth,
@@ -49,9 +50,9 @@ export type CreateGuardianProfileInput = {
 };
 
 export type UpdateGuardianProfileInput = {
-  firstName: string;
-  lastName: string;
-  phone: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
   email?: string | null;
   status?: 'active' | 'inactive';
 };
@@ -171,6 +172,7 @@ function isFamilyGuardianLink(
     && link.guardianId === guardianId
     && typeof link.relationship === 'string'
     && (link.status === 'active' || link.status === 'revoked')
+    && (link.isPrimaryPayer === undefined || typeof link.isPrimaryPayer === 'boolean')
     && link.createdAt instanceof Timestamp
     && typeof link.createdBy === 'string';
 }
@@ -251,15 +253,45 @@ export async function updateGuardianProfile(
 ): Promise<void> {
   requireAuthenticatedUserId();
   assertId(guardianId, 'guardianId');
-  assertGuardianProfile(input);
   if (input.status !== undefined) {
-    assertGuardianStatus(input.status);
+    if (input.status !== 'active' && input.status !== 'inactive') {
+      throw new Error('Invalid guardian status for a profile update.');
+    }
   }
 
+  if (Object.keys(input).length === 0) {
+    throw new Error('At least one guardian profile field must be provided for update.');
+  }
+
+  const ref = guardianRef(guardianId);
+  const snapshot = await getDoc(ref);
+  if (!snapshot.exists()) {
+    throw new Error(`Guardian ${guardianId} does not exist or is not readable.`);
+  }
+  const current: unknown = snapshot.data();
+  if (!isGuardian(current, snapshot.id)) {
+    throw new Error(`Guardian ${snapshot.id} has an invalid document shape.`);
+  }
+
+  const firstName = input.firstName ?? current.firstName;
+  const lastName = input.lastName ?? current.lastName;
+  const phone = input.phone ?? current.phone;
+  if (firstName === undefined || lastName === undefined || phone === undefined) {
+    throw new Error('Legacy guardian profiles require first name, last name, and phone to be supplied.');
+  }
+  assertGuardianProfile({
+    firstName,
+    lastName,
+    phone,
+    ...(input.email === undefined
+      ? current.email === undefined ? {} : { email: current.email }
+      : { email: input.email }),
+  });
+
   const updates: Record<string, unknown> = {
-    firstName: input.firstName.trim(),
-    lastName: input.lastName.trim(),
-    phone: input.phone.trim(),
+    firstName: firstName.trim(),
+    lastName: lastName.trim(),
+    phone: phone.trim(),
     updatedAt: serverTimestamp(),
   };
   if (input.email === null) {
@@ -271,7 +303,7 @@ export async function updateGuardianProfile(
     updates.status = input.status;
   }
 
-  await updateDoc(guardianRef(guardianId), updates);
+  await updateDoc(ref, updates);
 }
 
 export async function updateGuardianStatus(
@@ -282,7 +314,27 @@ export async function updateGuardianStatus(
   assertId(guardianId, 'guardianId');
   assertGuardianStatus(status);
 
-  await updateDoc(guardianRef(guardianId), {
+  const ref = guardianRef(guardianId);
+  const snapshot = await getDoc(ref);
+  if (!snapshot.exists()) {
+    throw new Error(`Guardian ${guardianId} does not exist or is not readable.`);
+  }
+  const current: unknown = snapshot.data();
+  if (!isGuardian(current, snapshot.id)) {
+    throw new Error(`Guardian ${snapshot.id} has an invalid document shape.`);
+  }
+
+  const hasProfileFields = [
+    current.firstName,
+    current.lastName,
+    current.phone,
+    current.email,
+  ].some((value) => value !== undefined);
+  if (hasProfileFields && status === 'disabled') {
+    throw new Error('Only legacy guardian profiles can use the disabled status.');
+  }
+
+  await updateDoc(ref, {
     status,
     updatedAt: serverTimestamp(),
   });
@@ -375,6 +427,23 @@ export async function createFamilyGuardianLink(
   });
 }
 
+export async function setPrimaryPayerForFamily(
+  familyId: string,
+  guardianId: string | null,
+): Promise<void> {
+  requireAuthenticatedUserId();
+  assertId(familyId, 'familyId');
+  if (guardianId !== null) {
+    assertId(guardianId, 'guardianId');
+  }
+
+  const setPrimaryPayer = httpsCallable<
+    { familyId: string; guardianId: string | null },
+    { familyId: string; guardianId: string | null }
+  >(getFunctions(auth.app), 'setFamilyPrimaryPayer');
+  await setPrimaryPayer({ familyId, guardianId });
+}
+
 export async function updateFamilyGuardianLink(
   familyId: string,
   guardianId: string,
@@ -384,7 +453,10 @@ export async function updateFamilyGuardianLink(
   assertId(familyId, 'familyId');
   assertId(guardianId, 'guardianId');
 
-  const updates: Record<string, string> = {};
+  const updates: {
+    status?: FamilyGuardianLinkStatus;
+    relationship?: string;
+  } = {};
   if (input.status !== undefined) {
     assertFamilyGuardianLinkStatus(input.status);
     updates.status = input.status;
@@ -397,33 +469,16 @@ export async function updateFamilyGuardianLink(
     throw new Error('At least one link field must be provided for update.');
   }
 
-  const ref = familyGuardianLinkRef(familyId, guardianId);
-  await runTransaction(db, async (transaction) => {
-    const [linkSnapshot, familySnapshot, guardianSnapshot] = await Promise.all([
-      transaction.get(ref),
-      transaction.get(familyRef(familyId)),
-      transaction.get(guardianRef(guardianId)),
-    ]);
-
-    if (!linkSnapshot.exists()) {
-      throw new Error(`Family guardian link ${familyId}/${guardianId} does not exist.`);
-    }
-    if (!isFamilyGuardianLink(linkSnapshot.data(), familyId, guardianId)) {
-      throw new Error(`Family guardian link ${familyId}/${guardianId} has an invalid shape.`);
-    }
-
-    const nextStatus = input.status ?? linkSnapshot.data().status;
-    if (nextStatus === 'active') {
-      if (!familySnapshot.exists() || familySnapshot.data().status !== 'active') {
-        throw new Error(`Family ${familyId} does not exist or is not active.`);
-      }
-      if (!guardianSnapshot.exists() || guardianSnapshot.data().status !== 'active') {
-        throw new Error(`Guardian ${guardianId} does not exist or is not active.`);
-      }
-    }
-
-    transaction.update(ref, updates);
-  });
+  const updateLink = httpsCallable<
+    {
+      familyId: string;
+      guardianId: string;
+      status?: FamilyGuardianLinkStatus;
+      relationship?: string;
+    },
+    { familyId: string; guardianId: string }
+  >(getFunctions(auth.app), 'updateFamilyGuardianLink');
+  await updateLink({ familyId, guardianId, ...updates });
 }
 
 export async function revokeFamilyGuardianLink(
@@ -433,4 +488,11 @@ export async function revokeFamilyGuardianLink(
   await updateFamilyGuardianLink(familyId, guardianId, {
     status: 'revoked',
   });
+}
+
+export async function unlinkGuardianFromFamily(
+  familyId: string,
+  guardianId: string,
+): Promise<void> {
+  await revokeFamilyGuardianLink(familyId, guardianId);
 }

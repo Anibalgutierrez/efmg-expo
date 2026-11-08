@@ -22,7 +22,7 @@ import { getFamilyErrorMessage } from '../../../../../features/families/utils/fa
 import type { Family } from '../../../../../features/families/types/family.types';
 import type { FamilyGuardianLink } from '../../../../../features/families/types/family-guardian-link.types';
 import type { Guardian } from '../../../../../features/families/types/guardian.types';
-import { SPACING } from '../../../../../theme';
+import { RADIUS, SPACING } from '../../../../../theme';
 
 type GuardianLinkRecord = {
   link: FamilyGuardianLink;
@@ -57,12 +57,12 @@ export default function FamilyGuardiansScreen() {
         return;
       }
       setFamily(loadedFamily);
-      const [links, guardians] = await Promise.all([
+      const [links, guardiansList] = await Promise.all([
         listFamilyGuardianLinks(loadedFamily.id),
         listGuardianProfiles(),
       ]);
-      setGuardians(guardians);
-      const guardiansById = new Map(guardians.map((guardian) => [guardian.id, guardian]));
+      setGuardians(guardiansList);
+      const guardiansById = new Map(guardiansList.map((guardian) => [guardian.id, guardian]));
       const loadedRecords = links.map((link) => ({
         link,
         guardian: guardiansById.get(link.guardianId) ?? null,
@@ -110,7 +110,7 @@ export default function FamilyGuardiansScreen() {
   });
 
   async function handleCreateLink() {
-    if (!family || !selectedGuardianId || creatingLink) return;
+    if (!family || family.status !== 'active' || !selectedGuardianId || creatingLink) return;
     if (!newRelationship.trim() || newRelationship.trim().length > 80) {
       setCreateError('La relación es obligatoria y no puede superar los 80 caracteres.');
       return;
@@ -134,6 +134,8 @@ export default function FamilyGuardiansScreen() {
     }
   }
 
+  const isFamilyActive = family?.status === 'active';
+
   return (
     <Screen>
       <Header
@@ -153,76 +155,85 @@ export default function FamilyGuardiansScreen() {
         {!loading && family ? (
           <>
             <AppText style={{ marginBottom: SPACING.md }}>
-              Familia: {family.id} · {family.status === 'active' ? 'Activa' : 'Archivada'}
+              Familia: {family.id} · {isFamilyActive ? 'Activa' : 'Archivada'}
             </AppText>
-            <Card>
-              <View style={{ gap: SPACING.md }}>
-                <AppText>
-                  Seleccioná una ficha administrativa existente. El ID del perfil no representa una cuenta ni concede acceso a la aplicación.
-                </AppText>
-                {family.status === 'active' ? (
-                  <>
-                    <Input
-                      label="Buscar responsable"
-                      placeholder="Nombre, apellido, teléfono o email"
-                      value={guardianSearch}
-                      onChangeText={(value) => {
-                        setGuardianSearch(value);
-                        setSelectedGuardianId(null);
+
+            {isFamilyActive ? (
+              <Card>
+                <View style={{ gap: SPACING.md }}>
+                  <AppText>
+                    Seleccioná una ficha administrativa existente. El ID del perfil no representa una cuenta ni concede acceso a la aplicación.
+                  </AppText>
+                  <Input
+                    label="Buscar responsable"
+                    placeholder="Nombre, apellido, teléfono o email"
+                    value={guardianSearch}
+                    onChangeText={(value) => {
+                      setGuardianSearch(value);
+                      setSelectedGuardianId(null);
+                      setCreateError(null);
+                    }}
+                  />
+                  {selectedGuardianId ? (
+                    <AppText style={{ fontWeight: '700' }}>
+                      Seleccionado: {guardians.find((guardian) => guardian.id === selectedGuardianId)?.firstName}{' '}
+                      {guardians.find((guardian) => guardian.id === selectedGuardianId)?.lastName}
+                    </AppText>
+                  ) : null}
+                  {availableGuardians.length === 0 ? (
+                    <AppText>
+                      {guardians.some((guardian) => guardian.status === 'active' && !linkedGuardianIds.has(guardian.id))
+                        ? 'No hay responsables activos que coincidan con la búsqueda.'
+                        : 'No hay otros responsables activos disponibles para vincular.'}
+                    </AppText>
+                  ) : availableGuardians.slice(0, 20).map((guardian) => (
+                    <AppButton
+                      key={guardian.id}
+                      title={`${guardian.firstName ?? 'Sin nombre'} ${guardian.lastName ?? ''}${guardian.phone ? ` · ${guardian.phone}` : ''}${guardian.email ? ` · ${guardian.email}` : ''}`}
+                      onPress={() => {
+                        setSelectedGuardianId(guardian.id);
                         setCreateError(null);
                       }}
+                      disabled={creatingLink}
                     />
-                    {selectedGuardianId ? (
-                      <AppText style={{ fontWeight: '700' }}>
-                        Seleccionado: {guardians.find((guardian) => guardian.id === selectedGuardianId)?.firstName}{' '}
-                        {guardians.find((guardian) => guardian.id === selectedGuardianId)?.lastName}
-                      </AppText>
-                    ) : null}
-                    {availableGuardians.length === 0 ? (
-                      <AppText>
-                        {guardians.some((guardian) => guardian.status === 'active' && !linkedGuardianIds.has(guardian.id))
-                          ? 'No hay responsables activos que coincidan con la búsqueda.'
-                          : 'No hay otros responsables activos disponibles para vincular.'}
-                      </AppText>
-                    ) : availableGuardians.slice(0, 20).map((guardian) => (
+                  ))}
+                  {availableGuardians.length > 20 ? (
+                    <AppText>Mostrando 20 resultados. Escribí más para filtrar.</AppText>
+                  ) : null}
+                  {selectedGuardianId ? (
+                    <>
+                      <Input
+                        label="Relación con la familia (máximo 80 caracteres)"
+                        placeholder="Ej.: madre, padre, tutor"
+                        value={newRelationship}
+                        onChangeText={setNewRelationship}
+                      />
+                      {createError ? (
+                        <AppText style={{ color: COLORS.danger }}>{createError}</AppText>
+                      ) : null}
                       <AppButton
-                        key={guardian.id}
-                        title={`${guardian.firstName ?? 'Sin nombre'} ${guardian.lastName ?? ''}${guardian.phone ? ` · ${guardian.phone}` : ''}${guardian.email ? ` · ${guardian.email}` : ''}`}
-                        onPress={() => {
-                          setSelectedGuardianId(guardian.id);
-                          setCreateError(null);
-                        }}
+                        title="Vincular responsable"
+                        onPress={() => void handleCreateLink()}
+                        loading={creatingLink}
                         disabled={creatingLink}
                       />
-                    ))}
-                    {availableGuardians.length > 20 ? (
-                      <AppText>Mostrando 20 resultados. Escribí más para filtrar.</AppText>
-                    ) : null}
-                    {selectedGuardianId ? (
-                      <>
-                        <Input
-                          label="Relación con la familia (máximo 80 caracteres)"
-                          placeholder="Ej.: madre, padre, tutor"
-                          value={newRelationship}
-                          onChangeText={setNewRelationship}
-                        />
-                        {createError ? (
-                          <AppText style={{ color: COLORS.danger }}>{createError}</AppText>
-                        ) : null}
-                        <AppButton
-                          title="Vincular responsable"
-                          onPress={() => void handleCreateLink()}
-                          loading={creatingLink}
-                          disabled={creatingLink}
-                        />
-                      </>
-                    ) : null}
-                  </>
-                ) : (
-                  <AppText>No se pueden crear vínculos porque la familia está archivada.</AppText>
-                )}
-              </View>
-            </Card>
+                    </>
+                  ) : null}
+                </View>
+              </Card>
+            ) : (
+              <Card>
+                <View style={{ gap: SPACING.xs }}>
+                  <AppText style={{ fontWeight: '700', color: COLORS.textSecondary }}>
+                    Familia archivada · Modo consulta
+                  </AppText>
+                  <AppText style={{ color: COLORS.textSecondary, fontSize: 13 }}>
+                    Esta familia está archivada. La información de los responsables permanece visible exclusivamente en modo consulta. No se pueden dar de alta nuevos vínculos, modificar relaciones ni revocar vínculos existentes.
+                  </AppText>
+                </View>
+              </Card>
+            )}
+
             {records.length === 0 ? (
               <Card>
                 <AppText>Esta familia todavía no tiene vínculos con responsables.</AppText>
@@ -231,7 +242,7 @@ export default function FamilyGuardiansScreen() {
               <GuardianLinkCard
                 key={record.link.guardianId}
                 record={record}
-                familyActive={family.status === 'active'}
+                familyActive={isFamilyActive}
                 onUpdated={updateRecord}
               />
             ))}
@@ -269,6 +280,7 @@ function GuardianLinkCard({
   const [success, setSuccess] = useState<string | null>(null);
 
   async function handleSaveRelationship() {
+    if (!familyActive) return;
     if (!relationship.trim() || relationship.trim().length > 80) {
       setError('La relación es obligatoria y no puede superar los 80 caracteres.');
       return;
@@ -298,6 +310,7 @@ function GuardianLinkCard({
   }
 
   async function handleToggleStatus() {
+    if (!familyActive) return;
     const isActive = record.link.status === 'active';
     if (!isActive && (!familyActive || record.guardian?.status !== 'active')) {
       setError('Para reactivar el vínculo, la familia y el perfil del responsable deben estar activos.');
@@ -353,37 +366,51 @@ function GuardianLinkCard({
         </AppText>
         <AppText>Relación actual: {record.link.relationship}</AppText>
         <AppText>Vínculo creado: {record.link.createdAt.toDate().toLocaleString()}</AppText>
-        <Input
-          label="Relación con la familia (máximo 80 caracteres)"
-          value={relationship}
-          onChangeText={setRelationship}
-        />
-        <AppButton
-          title="Guardar relación"
-          onPress={() => void handleSaveRelationship()}
-          loading={saving}
-          disabled={saving || relationship.trim() === record.link.relationship}
-        />
-        <AppButton
-          title={record.link.status === 'active' ? 'Revocar vínculo' : 'Reactivar vínculo'}
-          onPress={() => void handleToggleStatus()}
-          loading={saving}
-          disabled={
-            saving
-            || (
-              record.link.status === 'revoked'
-              && (!familyActive || record.guardian?.status !== 'active')
-            )
-          }
-        />
+
+        {familyActive ? (
+          <>
+            <Input
+              label="Relación con la familia (máximo 80 caracteres)"
+              value={relationship}
+              onChangeText={setRelationship}
+            />
+            <AppButton
+              title="Guardar relación"
+              onPress={() => void handleSaveRelationship()}
+              loading={saving}
+              disabled={saving || relationship.trim() === record.link.relationship}
+            />
+            <AppButton
+              title={record.link.status === 'active' ? 'Revocar vínculo' : 'Reactivar vínculo'}
+              onPress={() => void handleToggleStatus()}
+              loading={saving}
+              disabled={
+                saving
+                || (
+                  record.link.status === 'revoked'
+                  && (!familyActive || record.guardian?.status !== 'active')
+                )
+              }
+            />
+          </>
+        ) : (
+          <View
+            style={{
+              backgroundColor: COLORS.surfaceLight,
+              padding: SPACING.sm,
+              borderRadius: RADIUS.sm,
+              marginTop: SPACING.xs,
+            }}
+          >
+            <AppText style={{ color: COLORS.textSecondary, fontSize: 13 }}>
+              Familia archivada · Vínculo en modo consulta (modificaciones y revocaciones deshabilitadas).
+            </AppText>
+          </View>
+        )}
+
         {record.link.status === 'revoked' && record.guardian?.status === 'disabled' ? (
           <AppText>
             No se puede reactivar mientras el perfil del responsable esté deshabilitado.
-          </AppText>
-        ) : null}
-        {record.link.status === 'revoked' && !familyActive ? (
-          <AppText>
-            No se puede reactivar el vínculo porque la familia está archivada.
           </AppText>
         ) : null}
         {error ? <AppText style={{ color: COLORS.danger }}>{error}</AppText> : null}

@@ -8,6 +8,7 @@ export interface FamilyGuardianLink {
   guardianId: string;
   relationship: string;
   status: FamilyGuardianLinkStatus;
+  isPrimaryPayer?: boolean;
   createdAt: Timestamp;
   createdBy: string;
 }

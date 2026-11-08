@@ -1,14 +1,10 @@
 import {
   Timestamp,
   collection,
-  deleteField,
   doc,
   getDoc,
   getDocs,
   query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 
@@ -17,21 +13,15 @@ import {
   db,
 } from '../../../firebase/config';
 
-import {
-  categories,
-} from '../../categories/data';
-
-import {
-  allPlayers,
-} from '../../categories/data';
-
 import type {
   AdministrativeStudent,
   AdministrativeStudentStatus,
 } from '../types/administrative-student.types';
+import { normalizeArgentinaCalendarDateMillis } from '../utils/administrative-student-lifecycle';
 
 const STUDENTS_COLLECTION = 'administrativeStudents';
-const FAMILIES_COLLECTION = 'families';
+export const STUDENT_WRITE_BLOCKED_MESSAGE =
+  'El alta y la modificación de alumnos están temporalmente bloqueadas: requieren el nuevo mecanismo administrativo.';
 
 export type CreateAdministrativeStudentInput = {
   familyId: string;
@@ -45,7 +35,6 @@ export type CreateAdministrativeStudentInput = {
 };
 
 export type UpdateAdministrativeStudentInput = {
-  familyId?: string;
   firstName?: string;
   lastName?: string;
   categoryId?: string;
@@ -69,25 +58,6 @@ function assertNonEmptyString(value: string, field: string, maxLength: number): 
   }
 }
 
-function assertStatus(status: AdministrativeStudentStatus): void {
-  if (!['active', 'withdrawn', 'archived'].includes(status)) {
-    throw new Error('Invalid administrative student status.');
-  }
-}
-
-function assertCategoryExists(categoryId: string): void {
-  assertNonEmptyString(categoryId, 'categoryId', 100);
-  if (!categories.some((category) => category.id === categoryId)) {
-    throw new Error(`Category ${categoryId} does not exist in the local category data.`);
-  }
-}
-
-function assertTimestamp(value: Timestamp, field: string): void {
-  if (!(value instanceof Timestamp)) {
-    throw new Error(`${field} must be a Firestore Timestamp.`);
-  }
-}
-
 function isAdministrativeStudent(
   data: unknown,
   studentId: string,
@@ -105,79 +75,25 @@ function isAdministrativeStudent(
     && ['active', 'withdrawn', 'archived'].includes(String(student.status))
     && student.enrollmentDate instanceof Timestamp
     && (student.withdrawalDate === undefined || student.withdrawalDate instanceof Timestamp)
+    && (
+      student.status !== 'withdrawn'
+      || student.withdrawalDate instanceof Timestamp
+    )
+    && (
+      student.withdrawalDate === undefined
+      || normalizeArgentinaCalendarDateMillis(student.withdrawalDate.toMillis())
+        >= normalizeArgentinaCalendarDateMillis(student.enrollmentDate.toMillis())
+    )
     && (student.sportsPlayerId === undefined || typeof student.sportsPlayerId === 'string')
     && student.createdAt instanceof Timestamp
     && student.updatedAt instanceof Timestamp
     && typeof student.createdBy === 'string';
 }
 
-async function assertActiveFamily(familyId: string): Promise<void> {
-  assertNonEmptyString(familyId, 'familyId', 140);
-  const familySnapshot = await getDoc(doc(db, FAMILIES_COLLECTION, familyId));
-  if (!familySnapshot.exists()) {
-    throw new Error(`Family ${familyId} does not exist or is not readable.`);
-  }
-  if (familySnapshot.data().status !== 'active') {
-    throw new Error(`Family ${familyId} is not active.`);
-  }
-}
-
-async function assertExistingSportsPlayer(
-  sportsPlayerId: string,
-  excludingStudentId?: string,
-): Promise<void> {
-  assertNonEmptyString(sportsPlayerId, 'sportsPlayerId', 160);
-  if (!allPlayers.some((player) => player.id === sportsPlayerId)) {
-    throw new Error(`Sports player ${sportsPlayerId} does not exist in the local player data.`);
-  }
-
-  const linkedStudents = await getDocs(query(
-    collection(db, STUDENTS_COLLECTION),
-    where('sportsPlayerId', '==', sportsPlayerId),
-  ));
-  const duplicateLink = linkedStudents.docs.find(
-    (studentSnapshot) => studentSnapshot.id !== excludingStudentId,
-  );
-  if (duplicateLink) {
-    throw new Error(`Sports player ${sportsPlayerId} is already linked to an administrative student.`);
-  }
-}
-
 export async function createAdministrativeStudent(
-  input: CreateAdministrativeStudentInput,
+  _input: CreateAdministrativeStudentInput,
 ): Promise<string> {
-  const createdBy = requireAuthenticatedUserId();
-  assertNonEmptyString(input.firstName, 'firstName', 100);
-  assertNonEmptyString(input.lastName, 'lastName', 100);
-  assertCategoryExists(input.categoryId);
-  assertStatus(input.status);
-  assertTimestamp(input.enrollmentDate, 'enrollmentDate');
-  if (input.withdrawalDate) {
-    assertTimestamp(input.withdrawalDate, 'withdrawalDate');
-  }
-
-  await assertActiveFamily(input.familyId);
-  if (input.sportsPlayerId !== undefined) {
-    await assertExistingSportsPlayer(input.sportsPlayerId);
-  }
-
-  const studentRef = doc(collection(db, STUDENTS_COLLECTION));
-  await setDoc(studentRef, {
-    id: studentRef.id,
-    familyId: input.familyId,
-    firstName: input.firstName.trim(),
-    lastName: input.lastName.trim(),
-    categoryId: input.categoryId,
-    status: input.status,
-    enrollmentDate: input.enrollmentDate,
-    ...(input.withdrawalDate ? { withdrawalDate: input.withdrawalDate } : {}),
-    ...(input.sportsPlayerId ? { sportsPlayerId: input.sportsPlayerId } : {}),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    createdBy,
-  });
-
-  return studentRef.id;
+  throw new Error(STUDENT_WRITE_BLOCKED_MESSAGE);
 }
 
 export async function getAdministrativeStudent(
@@ -221,59 +137,8 @@ export async function listAdministrativeStudentsByFamily(
 }
 
 export async function updateAdministrativeStudent(
-  studentId: string,
-  input: UpdateAdministrativeStudentInput,
+  _studentId: string,
+  _input: UpdateAdministrativeStudentInput,
 ): Promise<void> {
-  requireAuthenticatedUserId();
-  const studentRef = doc(db, STUDENTS_COLLECTION, studentId);
-  const currentSnapshot = await getDoc(studentRef);
-  if (!currentSnapshot.exists()) {
-    throw new Error(`Administrative student ${studentId} does not exist or is not readable.`);
-  }
-
-  const updates: Record<string, unknown> = {};
-
-  if (input.familyId !== undefined) {
-    await assertActiveFamily(input.familyId);
-    updates.familyId = input.familyId;
-  }
-  if (input.firstName !== undefined) {
-    assertNonEmptyString(input.firstName, 'firstName', 100);
-    updates.firstName = input.firstName.trim();
-  }
-  if (input.lastName !== undefined) {
-    assertNonEmptyString(input.lastName, 'lastName', 100);
-    updates.lastName = input.lastName.trim();
-  }
-  if (input.categoryId !== undefined) {
-    assertCategoryExists(input.categoryId);
-    updates.categoryId = input.categoryId;
-  }
-  if (input.status !== undefined) {
-    assertStatus(input.status);
-    updates.status = input.status;
-  }
-  if (input.enrollmentDate !== undefined) {
-    assertTimestamp(input.enrollmentDate, 'enrollmentDate');
-    updates.enrollmentDate = input.enrollmentDate;
-  }
-  if (input.withdrawalDate !== undefined) {
-    if (input.withdrawalDate === null) {
-      updates.withdrawalDate = deleteField();
-    } else {
-      assertTimestamp(input.withdrawalDate, 'withdrawalDate');
-      updates.withdrawalDate = input.withdrawalDate;
-    }
-  }
-  if (input.sportsPlayerId !== undefined) {
-    if (input.sportsPlayerId === null) {
-      updates.sportsPlayerId = deleteField();
-    } else {
-      await assertExistingSportsPlayer(input.sportsPlayerId, studentId);
-      updates.sportsPlayerId = input.sportsPlayerId;
-    }
-  }
-
-  updates.updatedAt = serverTimestamp();
-  await updateDoc(studentRef, updates);
+  throw new Error(STUDENT_WRITE_BLOCKED_MESSAGE);
 }

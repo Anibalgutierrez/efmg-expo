@@ -33,6 +33,7 @@ import {
 
 import {
   createFamily,
+  FAMILY_CREATION_BLOCKED_MESSAGE,
 } from '../../../features/families/services/families.service';
 
 import {
@@ -85,7 +86,7 @@ export default function CreateFamilyScreen() {
         }}
       >
         <AppText>
-          El único campo editable en esta etapa es el estado. El ID, la fecha y el usuario creador se generan automáticamente.
+          {FAMILY_CREATION_BLOCKED_MESSAGE}
         </AppText>
 
         <AppText style={{ fontWeight: '700' }}>Estado inicial</AppText>

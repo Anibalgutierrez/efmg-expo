@@ -6,6 +6,7 @@ export interface Family {
   id: string;
   status: FamilyStatus;
   createdAt: Timestamp;
+  archivedAt?: Timestamp;
   updatedAt: Timestamp;
   createdBy: string;
 }

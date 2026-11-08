@@ -42,6 +42,17 @@ Review that only `scripts/admin/package-lock.json` was created or changed. Do no
 
 This keeps the Admin SDK outside the Expo bundle and root dependency tree. Do not run `npm install` at the repository root to resolve this package.
 
+## Family ledger state backfill
+
+The backfill script is pinned to `futbolguemes`, uses ADC, and defaults to a read-only dry run. Apply mode requires the project confirmation flag and an interactive confirmation. It creates only missing `familyLedgerStates/{familyId}` documents with revision `0`; existing state documents are never modified. The script processes at most 400 families per transaction and can be rerun safely. It was not run as part of this task.
+
+```powershell
+node scripts/admin/backfill-family-ledger-states.mjs --project futbolguemes
+node scripts/admin/backfill-family-ledger-states.mjs --project futbolguemes --apply --confirm-project futbolguemes
+```
+
+Run only under an approved operator identity after verifying the target and reviewing the dry-run counts. The Admin SDK bypasses Firestore Security Rules, so access is controlled by IAM. The script does not read or contain credentials.
+
 ## Dry run
 
 The dry run reads the specified Auth account and existing profile from the pinned Firebase project and performs no writes. It still contacts Firebase, so it must only be used after confirming the target project and operator credentials.

@@ -6,10 +6,8 @@ import {
   getDocs,
   orderBy,
   query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
 } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 
 import {
   auth,
@@ -20,8 +18,12 @@ import type {
   Family,
   FamilyStatus,
 } from '../types/family.types';
+import { assertFamilyStatusTransition } from '../utils/family-lifecycle';
 
 const FAMILIES_COLLECTION = 'families';
+
+export const FAMILY_CREATION_BLOCKED_MESSAGE =
+  'El alta de familias está temporalmente bloqueada: requiere el nuevo mecanismo administrativo.';
 
 function requireAuthenticatedUserId(): string {
   const userId = auth.currentUser?.uid;
@@ -41,26 +43,12 @@ function isFamily(data: unknown, familyId: string): data is Family {
     && (family.status === 'active' || family.status === 'archived')
     && typeof family.createdBy === 'string'
     && family.createdAt instanceof Timestamp
+    && (family.archivedAt === undefined || family.archivedAt instanceof Timestamp)
     && family.updatedAt instanceof Timestamp;
 }
 
-export async function createFamily(status: FamilyStatus = 'active'): Promise<string> {
-  const createdBy = requireAuthenticatedUserId();
-  if (status !== 'active' && status !== 'archived') {
-    throw new Error('Invalid family status.');
-  }
-
-  const familyRef = doc(collection(db, FAMILIES_COLLECTION));
-
-  await setDoc(familyRef, {
-    id: familyRef.id,
-    status,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    createdBy,
-  });
-
-  return familyRef.id;
+export async function createFamily(_status: FamilyStatus = 'active'): Promise<string> {
+  throw new Error(FAMILY_CREATION_BLOCKED_MESSAGE);
 }
 
 export async function getFamily(familyId: string): Promise<Family | null> {
@@ -101,12 +89,31 @@ export async function updateFamilyStatus(
   status: FamilyStatus,
 ): Promise<void> {
   requireAuthenticatedUserId();
+  if (typeof familyId !== 'string' || familyId.trim().length === 0 || familyId.includes('/')) {
+    throw new Error('familyId must be a valid document ID.');
+  }
   if (status !== 'active' && status !== 'archived') {
     throw new Error('Invalid family status.');
   }
 
-  await updateDoc(doc(db, FAMILIES_COLLECTION, familyId), {
-    status,
-    updatedAt: serverTimestamp(),
-  });
+  const family = await getFamily(familyId);
+  if (!family) {
+    throw new Error(`Family ${familyId} does not exist or is not readable.`);
+  }
+  assertFamilyStatusTransition(family.status, family.archivedAt, status);
+  if (family.status === status) return;
+
+  const updateStatus = httpsCallable<
+    { familyId: string; status: FamilyStatus },
+    { familyId: string; status: FamilyStatus }
+  >(getFunctions(auth.app), 'updateFamilyStatus');
+  await updateStatus({ familyId, status });
+}
+
+export async function archiveFamily(familyId: string): Promise<void> {
+  await updateFamilyStatus(familyId, 'archived');
+}
+
+export async function reactivateFamily(familyId: string): Promise<void> {
+  await updateFamilyStatus(familyId, 'active');
 }

@@ -10,7 +10,7 @@ import useTheme from '../../../../../hooks/useTheme';
 import { getFamily } from '../../../../../features/families/services/families.service';
 import { getFamilyErrorMessage } from '../../../../../features/families/utils/family-error';
 import AdministrativeStudentForm from '../../../../../features/students/components/AdministrativeStudentForm';
-import { createAdministrativeStudent } from '../../../../../features/students/services/administrative-students.service';
+import { createAdministrativeStudent, STUDENT_WRITE_BLOCKED_MESSAGE } from '../../../../../features/students/services/administrative-students.service';
 import type { Family } from '../../../../../features/families/types/family.types';
 import { SPACING } from '../../../../../theme';
 
@@ -79,6 +79,7 @@ export default function CreateAdministrativeStudentScreen() {
         {!loading && family?.status === 'active' ? (
           <>
             <AppText>Crear ficha para la familia {family.id}.</AppText>
+            <AppText>{STUDENT_WRITE_BLOCKED_MESSAGE}</AppText>
             <AdministrativeStudentForm
               familyId={family.id}
               saving={saving}

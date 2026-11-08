@@ -34,7 +34,7 @@ import {
   uploadBytes,
 } from 'firebase/storage';
 
-const projectId = 'demo-efmg-rules';
+const projectId = 'demo-efmg-treasury';
 const firestoreRules = readFileSync(
   fileURLToPath(new URL('../firestore.rules', import.meta.url)),
   'utf8',
@@ -1619,7 +1619,7 @@ test('Storage post uploads require a publish role but own avatar uploads remain 
   ));
 });
 
-test('family and student reads require an active guardian link and private writes require admin claim', async () => {
+test('family and student reads remain available while direct writes are blocked', async () => {
   await seedUser('guardian-a');
   await seedUser('guardian-b');
   await seedUser('ordinary');
@@ -1632,6 +1632,8 @@ test('family and student reads require an active guardian link and private write
   const anonymousDb = testEnv.unauthenticatedContext().firestore();
   const adminDb = testEnv.authenticatedContext('admin', { admin: true }).firestore();
 
+  await assertSucceeds(getDoc(doc(adminDb, 'families', 'family-a')));
+  await assertSucceeds(getDoc(doc(adminDb, 'administrativeStudents', 'student-a')));
   await assertSucceeds(getDoc(doc(linkedGuardianDb, 'families', 'family-a')));
   await assertSucceeds(getDoc(doc(linkedGuardianDb, 'administrativeStudents', 'student-a')));
   await assertSucceeds(getDoc(doc(linkedGuardianDb, 'families', 'family-a', 'familyGuardianLinks', 'guardian-a')));
@@ -1675,16 +1677,16 @@ test('family and student reads require an active guardian link and private write
     balance: 0,
   }));
 
-  await assertSucceeds(setDoc(doc(adminDb, 'families', 'family-admin-created'), {
+  await assertFails(setDoc(doc(adminDb, 'families', 'family-admin-created'), {
     id: 'family-admin-created',
     status: 'active',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     createdBy: 'admin',
   }));
-  await assertSucceeds(setDoc(doc(adminDb, 'administrativeStudents', 'student-admin-created'), {
+  await assertFails(setDoc(doc(adminDb, 'administrativeStudents', 'student-admin-created'), {
     id: 'student-admin-created',
-    familyId: 'family-admin-created',
+    familyId: 'family-a',
     firstName: 'Test',
     lastName: 'Student',
     categoryId: 'cat2017',
@@ -1726,10 +1728,37 @@ test('family and student reads require an active guardian link and private write
     familyId: 'family-archived',
     updatedAt: serverTimestamp(),
   }));
-  await assertSucceeds(updateDoc(existingStudentRef, {
+  await assertFails(updateDoc(existingStudentRef, {
     familyId: 'family-b',
     updatedAt: serverTimestamp(),
   }));
+  for (const change of [
+    { status: 'withdrawn', withdrawalDate: new Date() },
+    { enrollmentDate: new Date('2027-03-01T03:00:00Z') },
+    { withdrawalDate: new Date('2027-04-01T03:00:00Z') },
+    { firstName: 'Changed' },
+  ]) {
+    await assertFails(updateDoc(existingStudentRef, { ...change, updatedAt: serverTimestamp() }));
+  }
+  await assertFails(updateDoc(doc(adminDb, 'families', 'family-a'), {
+    status: 'archived',
+    archivedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(adminDb, 'families', 'family-archived'), {
+    status: 'active',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(adminDb, 'families', 'family-a'), { status: 'archived' }, { merge: true }));
+  await assertFails(deleteDoc(doc(adminDb, 'families', 'family-a')));
+  await assertFails(deleteDoc(existingStudentRef));
+
+  const batch = writeBatch(adminDb);
+  batch.update(doc(adminDb, 'families', 'family-a'), { status: 'archived' });
+  batch.update(existingStudentRef, { familyId: 'family-b' });
+  await assertFails(batch.commit());
+  assert.equal((await getDoc(doc(adminDb, 'families', 'family-a'))).data().status, 'active');
+  assert.equal((await getDoc(existingStudentRef)).data().familyId, 'family-a');
 
   await assertFails(setDoc(
     doc(ordinaryDb, 'administrativeStudents', 'student-ordinary-create'),
@@ -1914,4 +1943,52 @@ test('guardian profiles and family links require admin claim and valid existing 
     createdAt: serverTimestamp(),
     createdBy: 'admin',
   }));
+});
+
+test('financial collections are admin-readable and deny every client write', async () => {
+  const collections = [
+    'feeSchedules',
+    'charges',
+    'payments',
+    'paymentAllocations',
+    'paymentReversals',
+    'paymentAllocationReversals',
+    'familyLedgerStates',
+  ];
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const collectionName of collections) {
+      await setDoc(doc(db, collectionName, 'existing'), { amountCents: 1_000 });
+    }
+  });
+
+  const adminDb = testEnv.authenticatedContext('admin', { admin: true }).firestore();
+  const ordinaryDb = testEnv.authenticatedContext('ordinary').firestore();
+  const adminWithoutClaimDb = testEnv.authenticatedContext('admin-profile').firestore();
+  const anonymousDb = testEnv.unauthenticatedContext().firestore();
+
+  for (const collectionName of collections) {
+    const adminRef = doc(adminDb, collectionName, 'existing');
+    const ordinaryRef = doc(ordinaryDb, collectionName, 'existing');
+    const adminWithoutClaimRef = doc(adminWithoutClaimDb, collectionName, 'existing');
+    const anonymousRef = doc(anonymousDb, collectionName, 'existing');
+
+    await assertSucceeds(getDoc(adminRef));
+    await assertSucceeds(getDocs(collection(adminDb, collectionName)));
+    await assertFails(getDoc(ordinaryRef));
+    await assertFails(getDocs(collection(ordinaryDb, collectionName)));
+    await assertFails(getDoc(adminWithoutClaimRef));
+    await assertFails(getDoc(anonymousRef));
+
+    await assertFails(setDoc(doc(adminDb, collectionName, 'admin-created'), {
+      amountCents: 1,
+    }));
+    await assertFails(updateDoc(adminRef, { amountCents: 2_000 }));
+    await assertFails(deleteDoc(adminRef));
+    await assertFails(setDoc(doc(ordinaryDb, collectionName, 'ordinary-created'), {
+      amountCents: 1,
+    }));
+    await assertFails(updateDoc(ordinaryRef, { amountCents: 2_000 }));
+    await assertFails(deleteDoc(ordinaryRef));
+  }
 });
