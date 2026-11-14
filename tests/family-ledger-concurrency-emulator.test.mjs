@@ -221,40 +221,61 @@ scenario('two simultaneous payments for the same family', async (f) => {
   assert.equal((await f.db.collection('charges').doc('c1').get()).get('status'), 'paid');
 });
 
-scenario('simultaneous payment and charge generation', async (f) => {
+scenario('simultaneous payment and blocked charge generation', async (f) => {
   await f.seedCharge('c1', '2026-01-01T03:00:00.000Z', 8_000);
+
   const { results, log } = await f.race([
     { label: 'pay', run: () => f.pay('p', 10_000) },
     { label: 'generate', run: () => f.generate('2027-10') },
   ]);
-  allFulfilled(results, log);
-  assert.equal(await f.count('payments'), 1);
-  assert.equal(await f.count('charges'), 2);
-  // Either order yields the same final state: c1 paid FIFO, the surplus 2000 goes to the new charge.
-  await f.verify({
-    expected: { debtCents: 6_000, creditCents: 0, openChargeCount: 1 },
-    revision: 2,
-    label: 'payment and charge',
-  });
-  assert.equal((await f.db.collection('charges').doc('c1').get()).get('status'), 'paid');
-});
 
-scenario('two simultaneous charge generations consume credit without losing charges', async (f) => {
+  assert.equal(results[0].status, 'fulfilled', JSON.stringify(log));
+  assert.equal(results[1].status, 'rejected', JSON.stringify(log));
+  assert.equal(results[1].reason.code, 'failed-precondition', JSON.stringify(log));
+  assert.match(
+    results[1].reason.message,
+    /Ordinary charge generation is blocked/,
+  );
+
+  assert.equal(await f.count('payments'), 1);
+  assert.equal(await f.count('charges'), 1);
+  assert.equal(await f.count('paymentAllocations'), 1);
+
+  await f.verify({
+    expected: { debtCents: 0, creditCents: 2_000, openChargeCount: 0 },
+    revision: 1,
+    label: 'payment with blocked generation',
+  });
+
+  assert.equal(
+    (await f.db.collection('charges').doc('c1').get()).get('status'),
+    'paid',
+  );
+});
+scenario('simultaneous blocked charge generations preserve credit', async (f) => {
   await f.pay('seed-credit', 20_000);
+
   const { results, log } = await f.race([
     { label: 'charge-oct', run: () => f.generate('2027-10') },
     { label: 'charge-nov', run: () => f.generate('2027-11') },
   ]);
-  allFulfilled(results, log);
-  assert.equal(await f.count('charges'), 2);
-  assert.equal(await f.count('paymentAllocations'), 2);
+
+  for (const result of results) {
+    assert.equal(result.status, 'rejected', JSON.stringify(log));
+    assert.equal(result.reason.code, 'failed-precondition', JSON.stringify(log));
+    assert.match(result.reason.message, /Ordinary charge generation is blocked/);
+  }
+
+  assert.equal(await f.count('payments'), 1);
+  assert.equal(await f.count('charges'), 0);
+  assert.equal(await f.count('paymentAllocations'), 0);
+
   await f.verify({
-    expected: { debtCents: 0, creditCents: 4_000, openChargeCount: 0 },
-    revision: 3,
-    label: 'two charges',
+    expected: { debtCents: 0, creditCents: 20_000, openChargeCount: 0 },
+    revision: 1,
+    label: 'blocked generations preserve credit',
   });
 });
-
 scenario('simultaneous payment and reversal of another payment', async (f) => {
   await f.seedCharge('c1', '2026-01-01T03:00:00.000Z', 3_000);
   const first = await f.pay('first', 8_000);
@@ -296,16 +317,20 @@ scenario('two concurrent reversals that together exceed the payment: exactly one
   });
 });
 
-scenario('simultaneous identical requests create one movement and one revision', async (f) => {
+scenario('simultaneous identical requests preserve payment and reversal idempotency', async (f) => {
   await f.seedCharge('c1', '2026-01-01T03:00:00.000Z', 3_000);
+
   const payments = await f.race([
     { label: 'same-1', run: () => f.pay('same', 5_000) },
     { label: 'same-2', run: () => f.pay('same', 5_000) },
   ]);
+
   allFulfilled(payments.results, payments.log);
   assert.equal(payments.results.filter((item) => item.value.created).length, 1);
   assert.equal(await f.count('payments'), 1);
+
   const paymentId = payments.results[0].value.paymentId;
+
   await f.verify({
     expected: { debtCents: 0, creditCents: 2_000, openChargeCount: 0 },
     revision: 1,
@@ -316,35 +341,75 @@ scenario('simultaneous identical requests create one movement and one revision',
     { label: 'charge-1', run: () => f.generate('2027-10') },
     { label: 'charge-2', run: () => f.generate('2027-10') },
   ]);
-  allFulfilled(charges.results, charges.log);
-  assert.equal(charges.results.filter((item) => item.value.created).length, 1);
-  assert.equal(await f.count('charges'), 2);
+
+  for (const result of charges.results) {
+    assert.equal(result.status, 'rejected', JSON.stringify(charges.log));
+    assert.equal(result.reason.code, 'failed-precondition', JSON.stringify(charges.log));
+    assert.match(result.reason.message, /Ordinary charge generation is blocked/);
+  }
+
+  assert.equal(await f.count('charges'), 1);
+  assert.equal(await f.count('paymentAllocations'), 1);
+
   await f.verify({
-    expected: { debtCents: 6_000, creditCents: 0, openChargeCount: 1 },
-    revision: 2,
-    label: 'identical charges',
+    expected: { debtCents: 0, creditCents: 2_000, openChargeCount: 0 },
+    revision: 1,
+    label: 'blocked identical charges',
   });
 
   const reversals = await f.race([
     { label: 'rev-1', run: () => f.reverse(paymentId, 'same-rev', 1_000) },
     { label: 'rev-2', run: () => f.reverse(paymentId, 'same-rev', 1_000) },
   ]);
+
   allFulfilled(reversals.results, reversals.log);
   assert.equal(reversals.results.filter((item) => item.value.created).length, 1);
   assert.equal(await f.count('paymentReversals'), 1);
-  const { state } = await f.verify({ revision: 3, label: 'identical reversals' });
 
-  // Sequential retries of every operation must not move the revision or the summary.
+  const { state } = await f.verify({ revision: 2, label: 'identical reversals' });
+
+  // Sequential retries must not move the revision or alter the summary.
   const before = await f.stateRef.get();
+
   await f.pay('same', 5_000);
-  await f.generate('2027-10');
+
+  await assert.rejects(
+    () => f.generate('2027-10'),
+    (error) => error?.code === 'failed-precondition'
+      && /Ordinary charge generation is blocked/.test(error.message),
+  );
+
   await f.reverse(paymentId, 'same-rev', 1_000);
+
   const after = await f.stateRef.get();
+
   assert.equal(after.updateTime.isEqual(before.updateTime), true);
   assert.equal(after.get('revision'), state.revision);
   assert.deepEqual(after.get('summary'), before.get('summary'));
 });
+// A persisted negative zero is not a valid ledger revision.
+test('family ledger rejects a negative-zero revision', { skip: !hasFirestoreEmulator }, async () => {
+  const f = await createFixture();
+  const { loadAndValidateFamilyLedger } = require('./lib/treasury/ledger-state.js');
+  try {
+    await f.stateRef.set({
+      familyId: f.familyId,
+      revision: -0,
+      updatedAt: f.at('2026-11-12T12:00:00.000Z'),
+      updatedBy: 'emulator-test',
+    });
 
+    await assert.rejects(
+      () => f.db.runTransaction(
+        (transaction) => loadAndValidateFamilyLedger(transaction, f.db, f.familyId),
+        { readOnly: true },
+      ),
+      (error) => error?.code === 'failed-precondition',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
 scenario('a failing operation racing a valid one leaves no partial writes', async (f) => {
   await f.seedCharge('c1', '2026-01-01T03:00:00.000Z', 3_000);
   const payment = await f.pay('p', 3_000);

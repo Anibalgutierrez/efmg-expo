@@ -240,6 +240,37 @@ function paymentId(familyId = 'family-a', key = 'payment-key') {
   return `manual_${hash}`;
 }
 
+function creditAllocationId(triggerId, sourcePaymentId, chargeId) {
+  const tuple = JSON.stringify([triggerId, sourcePaymentId, chargeId]);
+  const hash = createHash('sha256').update(tuple).digest('hex');
+  return `credit_allocation_${hash}`;
+}
+
+function creditApplication({
+  triggerId,
+  paymentId,
+  chargeId,
+  amountCents,
+  familyId = 'family-a',
+  ...overrides
+}) {
+  const id = creditAllocationId(triggerId, paymentId, chargeId);
+
+  return {
+    id,
+    familyId,
+    paymentId,
+    chargeId,
+    amountCents,
+    source: 'credit_application',
+    triggerId,
+    ledgerRevision: 1,
+    createdAt: centsTimestamp(),
+    createdBy: 'admin-user',
+    ...overrides,
+  };
+}
+
 test('creates a fully allocated manual payment atomically', async () => {
   const mock = createMockFirestore(baseSeed());
   const result = await recordManualPaymentHandler(adminRequest({
@@ -313,12 +344,18 @@ test('returns a coherent existing idempotent payment without writes', async () =
   const id = paymentId();
   const seed = baseSeed();
   seed.payments[id] = payment({ id, amountCents: 1_000 });
-  seed.paymentAllocations.allocationExisting = allocation({
-    id: 'allocationExisting',
-    paymentId: id,
-    chargeId: 'charge-a',
-    amountCents: 400,
-  });
+  seed.charges['charge-a'].status = 'partially_paid';
+  seed.paymentAllocations.allocationExisting = {
+    ...allocation({
+      id: 'allocationExisting',
+      paymentId: id,
+      chargeId: 'charge-a',
+      amountCents: 400,
+    }),
+    source: 'payment_time',
+    triggerId: id,
+  };
+
   const mock = createMockFirestore(seed);
 
   const result = await recordManualPaymentHandler(adminRequest({
@@ -331,6 +368,127 @@ test('returns a coherent existing idempotent payment without writes', async () =
   assert.equal(result.created, false);
   assert.deepEqual(result.allocations, [{ chargeId: 'charge-a', amountCents: 400 }]);
   assert.equal(result.unallocatedAmountCents, 600);
+  assert.equal(mock.writes.length, 0);
+});
+
+
+test('rejects idempotent retry when triggered credit applications are inconsistent', async (t) => {
+  const cases = [
+    ['zero credit application amount', {
+      amountCents: 0,
+    }],
+    ['credit application has a non-deterministic document ID', {
+      id: 'credit_allocation_invalid',
+    }],
+    ['credit application from another family', {
+      familyId: 'family-b',
+    }],
+    ['credit application references a missing family charge', {
+      chargeId: 'missing-charge',
+    }],
+    ['credit application references a missing source payment', {
+      missingSourcePayment: true,
+    }],
+  ];
+
+  for (const [label, overrides] of cases) {
+    await t.test(label, async () => {
+      const id = paymentId();
+      const sourcePaymentId = 'older-payment';
+      const seed = baseSeed();
+
+      seed.payments[id] = payment({ id, amountCents: 1_000 });
+
+      if (!overrides.missingSourcePayment) {
+        seed.payments[sourcePaymentId] = payment({
+          id: sourcePaymentId,
+          amountCents: 1_000,
+        });
+      }
+
+      const {
+        missingSourcePayment,
+        chargeId: applicationChargeId,
+        ...allocationOverrides
+      } = overrides;
+
+      const application = creditApplication({
+        triggerId: id,
+        paymentId: sourcePaymentId,
+        chargeId: applicationChargeId ?? 'charge-a',
+        amountCents: 100,
+        ...allocationOverrides,
+      });
+
+      seed.paymentAllocations[application.id] = application;
+
+      const mock = createMockFirestore(seed);
+
+      await assert.rejects(
+        recordManualPaymentHandler(adminRequest({
+          familyId: 'family-a',
+          idempotencyKey: 'payment-key',
+          amountCents: 1_000,
+        }), mock.db),
+        (error) => error.code === 'failed-precondition',
+      );
+
+      assert.equal(mock.writes.length, 0);
+    });
+  }
+});
+
+test('rejects credit applications whose aggregate exceeds the source payment', async () => {
+  const id = paymentId();
+  const secondTriggerId = paymentId('family-a', 'second-trigger');
+  const sourcePaymentId = 'older-payment';
+
+  const seed = baseSeed([
+    charge('charge-a', 1_000),
+    charge('charge-b', 1_000),
+  ]);
+
+  seed.charges['charge-a'].status = 'partially_paid';
+  seed.charges['charge-b'].status = 'partially_paid';
+
+  seed.payments[id] = payment({ id, amountCents: 1_000 });
+  seed.payments[secondTriggerId] = payment({
+    id: secondTriggerId,
+    amountCents: 1_000,
+  });
+  seed.payments[sourcePaymentId] = payment({
+    id: sourcePaymentId,
+    amountCents: 1_000,
+  });
+
+  const firstApplication = creditApplication({
+    triggerId: id,
+    paymentId: sourcePaymentId,
+    chargeId: 'charge-a',
+    amountCents: 700,
+  });
+
+  const secondApplication = creditApplication({
+    triggerId: secondTriggerId,
+    paymentId: sourcePaymentId,
+    chargeId: 'charge-b',
+    amountCents: 400,
+  });
+
+  seed.paymentAllocations[firstApplication.id] = firstApplication;
+  seed.paymentAllocations[secondApplication.id] = secondApplication;
+
+  const mock = createMockFirestore(seed);
+
+  await assert.rejects(
+    recordManualPaymentHandler(adminRequest({
+      familyId: 'family-a',
+      idempotencyKey: 'payment-key',
+      amountCents: 1_000,
+    }), mock.db),
+    (error) => error.code === 'failed-precondition',
+  );
+
   assert.equal(mock.writes.length, 0);
 });
 

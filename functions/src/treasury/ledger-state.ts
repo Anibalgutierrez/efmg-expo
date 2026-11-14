@@ -53,6 +53,7 @@ function validateFamilyLedgerState(
     state.familyId !== familyId
     || !Number.isSafeInteger(revision)
     || (revision as number) < 0
+    || Object.is(revision, -0)
     || !(state.updatedAt instanceof Timestamp)
     || (
       state.updatedBy !== undefined
@@ -504,33 +505,21 @@ export async function loadAndValidateFamilyLedger(
     .where('familyId', '==', familyId);
   const paymentId = options.paymentId;
 
-  const [
-    chargeSnapshot,
-    paymentSnapshot,
-    allocationSnapshot,
-    paymentReversalSnapshot,
-    allocationReversalSnapshot,
-    allocationsByPaymentSnapshot,
-    paymentReversalsByPaymentSnapshot,
-    allocationReversalsByPaymentSnapshot,
-    familyLedgerStateSnapshot,
-  ] = await Promise.all([
-    transaction.get(chargesQuery),
-    transaction.get(paymentsQuery),
-    transaction.get(allocationsQuery),
-    transaction.get(paymentReversalsQuery),
-    transaction.get(allocationReversalsQuery),
-    paymentId
-      ? transaction.get(db.collection('paymentAllocations').where('paymentId', '==', paymentId))
-      : Promise.resolve({ docs: [] }),
-    paymentId
-      ? transaction.get(db.collection('paymentReversals').where('paymentId', '==', paymentId))
-      : Promise.resolve({ docs: [] }),
-    paymentId
-      ? transaction.get(db.collection('paymentAllocationReversals').where('paymentId', '==', paymentId))
-      : Promise.resolve({ docs: [] }),
-    readFamilyLedgerState(transaction, db, familyId),
-  ]);
+  const chargeSnapshot = await transaction.get(chargesQuery);
+  const paymentSnapshot = await transaction.get(paymentsQuery);
+  const allocationSnapshot = await transaction.get(allocationsQuery);
+  const paymentReversalSnapshot = await transaction.get(paymentReversalsQuery);
+  const allocationReversalSnapshot = await transaction.get(allocationReversalsQuery);
+  const allocationsByPaymentSnapshot = paymentId
+    ? await transaction.get(db.collection('paymentAllocations').where('paymentId', '==', paymentId))
+    : { docs: [] };
+  const paymentReversalsByPaymentSnapshot = paymentId
+    ? await transaction.get(db.collection('paymentReversals').where('paymentId', '==', paymentId))
+    : { docs: [] };
+  const allocationReversalsByPaymentSnapshot = paymentId
+    ? await transaction.get(db.collection('paymentAllocationReversals').where('paymentId', '==', paymentId))
+    : { docs: [] };
+  const familyLedgerStateSnapshot = await readFamilyLedgerState(transaction, db, familyId);
   validateFamilyLedgerState(familyLedgerStateSnapshot, familyId);
 
   const charges = chargeSnapshot.docs;
@@ -552,14 +541,13 @@ export async function loadAndValidateFamilyLedger(
     paymentIds.add(requireNonEmptyString(reversal.data().paymentId, 'paymentReversal.paymentId'));
   }
   if (paymentId) paymentIds.add(paymentId);
-  const paymentReversalStates = new Map<string, DocumentSnapshot>(
-    await Promise.all([...paymentIds].map(async (id) => {
-      const stateSnapshot = await transaction.get(
-        db.collection('paymentReversalStates').doc(id),
-      );
-      return [id, stateSnapshot] as const;
-    })),
-  );
+  const paymentReversalStates = new Map<string, DocumentSnapshot>();
+  for (const id of paymentIds) {
+    const stateSnapshot = await transaction.get(
+      db.collection('paymentReversalStates').doc(id),
+    );
+    paymentReversalStates.set(id, stateSnapshot);
+  }
 
   const confirmedAllocations = getConfirmedFamilyAllocations(
     allocations,

@@ -176,85 +176,46 @@ test('manual payments follow FIFO and a reversal of the first payment keeps the 
   }
 });
 
-test('monthly charge generation increments its family revision once and stays idempotent', {
+test('ordinary charge generation remains blocked until historical coverage is verified', {
   skip: !hasFirestoreEmulator,
 }, async () => {
   assert.notEqual(projectId, 'futbolguemes');
   const require = createRequire(new URL('../functions/package.json', import.meta.url));
   const { getApps, initializeApp } = require('firebase-admin/app');
-  const { Timestamp, getFirestore } = require('firebase-admin/firestore');
+  const { getFirestore } = require('firebase-admin/firestore');
   const { createFamilyChargeForPeriod } = require('./lib/treasury/ledger.js');
-  const { monthlyChargeId } = require('./lib/treasury/monthly-charges-domain.js');
 
   if (getApps().length === 0) initializeApp({ projectId });
   const db = getFirestore();
-  const familyId = `emulator-charge-${randomUUID()}`;
-  const studentId = `${familyId}-student`;
-  const scheduleId = `${familyId}-schedule`;
-  const chargeId = monthlyChargeId(familyId, '2027-10');
-  const at = (iso) => Timestamp.fromDate(new Date(iso));
-  const familyRef = db.collection('families').doc(familyId);
-  const studentRef = db.collection('administrativeStudents').doc(studentId);
-  const scheduleRef = db.collection('feeSchedules').doc(scheduleId);
-  const chargeRef = db.collection('charges').doc(chargeId);
+  const familyId = `emulator-charge-blocked-${randomUUID()}`;
   const ledgerStateRef = db.collection('familyLedgerStates').doc(familyId);
 
-  try {
-    await Promise.all([
-      familyRef.set({
-        id: familyId,
-        status: 'active',
-        createdAt: at('2026-01-01T03:00:00.000Z'),
-        createdBy: 'emulator-test',
-      }),
-      studentRef.set({
-        id: studentId,
-        familyId,
-        status: 'active',
-        enrollmentDate: at('2026-01-01T03:00:00.000Z'),
-      }),
-      scheduleRef.set({
-        id: scheduleId,
-        effectiveFrom: at('2026-01-01T03:00:00.000Z'),
-        currency: 'ARS',
-        oneStudentAmountCents: 8_000,
-        twoStudentsAmountCents: 16_000,
-        threeStudentsAmountCents: 20_000,
-        additionalStudentAmountCents: 4_000,
-      }),
-    ]);
-
-    const first = await createFamilyChargeForPeriod(
+  await assert.rejects(
+    () => createFamilyChargeForPeriod(
       db,
       familyId,
       '2027-10',
       'emulator-admin',
       '2027-10',
-      scheduleId,
-    );
-    assert.equal(first.created, true);
-    assert.equal((await chargeRef.get()).get('amountCents'), 8_000);
-    assert.equal((await ledgerStateRef.get()).get('revision'), 1);
+      'emulator-schedule',
+    ),
+    (error) => {
+      assert.equal(error.code, 'failed-precondition');
+      assert.equal(
+        error.message,
+        'Ordinary charge generation is blocked until historical coverage can be verified.',
+      );
+      return true;
+    },
+  );
 
-    const repeated = await createFamilyChargeForPeriod(
-      db,
-      familyId,
-      '2027-10',
-      'emulator-admin',
-      '2027-10',
-      scheduleId,
-    );
-    assert.equal(repeated.created, false);
-    assert.equal((await ledgerStateRef.get()).get('revision'), 1);
-  } finally {
-    await Promise.all([
-      chargeRef.delete(),
-      ledgerStateRef.delete(),
-      familyRef.delete(),
-      studentRef.delete(),
-      scheduleRef.delete(),
-    ]);
-  }
+  const [charges, ledgerState] = await Promise.all([
+    db.collection('charges').where('familyId', '==', familyId).get(),
+    ledgerStateRef.get(),
+  ]);
+
+  assert.equal(charges.empty, true);
+  assert.equal(ledgerState.exists, false);
 });
 
 const ledgerCollections = [

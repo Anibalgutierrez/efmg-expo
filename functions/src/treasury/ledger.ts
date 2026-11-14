@@ -872,16 +872,16 @@ export async function recordManualPaymentHandler(
         );
       }
 
-      const [existingAllocations, familyCharges, triggeredAllocations] = await Promise.all([
+      const [existingAllocations, familyLedger, triggeredAllocations] = await Promise.all([
         transaction.get(db.collection('paymentAllocations').where('paymentId', '==', paymentId)),
-        transaction.get(chargesQuery),
+        loadAndValidateFamilyLedger(transaction, db, familyId),
         transaction.get(db.collection('paymentAllocations').where('triggerId', '==', paymentId)),
       ]);
-      const chargeIds = new Set(familyCharges.docs
-        .filter((charge) => charge.data().familyId === familyId)
-        .map((charge) => charge.id));
+
+      const chargeIds = new Set(familyLedger.charges.map((charge) => charge.id));
       const allocationAmounts: Array<{ chargeId: string; amountCents: number }> = [];
       let allocatedAmountCents = 0;
+
       for (const allocation of existingAllocations.docs) {
         const allocationData = allocation.data();
         const allocationFamilyId = requireNonEmptyString(
@@ -894,6 +894,7 @@ export async function recordManualPaymentHandler(
         );
         const chargeId = requireNonEmptyString(allocationData.chargeId, 'allocation.chargeId');
         const allocationAmountCents = readSafeCents(allocationData, 'amountCents');
+
         if (
           allocationData.id !== allocation.id
           || allocationFamilyId !== familyId
@@ -906,32 +907,102 @@ export async function recordManualPaymentHandler(
             `Existing payment allocation ${allocation.id} has inconsistent references or amount.`,
           );
         }
+
         // Later credit applications consume this payment's credit but are not part of its original result.
         if (allocationData.source === 'credit_application') continue;
+
+        if (
+          allocationData.source !== 'payment_time'
+          || allocationData.triggerId !== paymentId
+        ) {
+          throw new HttpsError(
+            'failed-precondition',
+            `Existing payment allocation ${allocation.id} has inconsistent origin data.`,
+          );
+        }
+
         allocatedAmountCents += allocationAmountCents;
         if (!Number.isSafeInteger(allocatedAmountCents)) {
           throw new HttpsError('failed-precondition', 'Existing payment allocations overflow.');
         }
         allocationAmounts.push({ chargeId, amountCents: allocationAmountCents });
       }
+
       if (allocatedAmountCents > amountCents) {
         throw new HttpsError(
           'failed-precondition',
           'Existing payment allocations exceed the original payment amount.',
         );
       }
-      const creditApplications = triggeredAllocations.docs
-        .filter((allocation) => (
-          allocation.data().source === 'credit_application'
-          && allocation.data().familyId === familyId
-          && chargeIds.has(String(allocation.data().chargeId))
-        ))
-        .map((allocation) => ({
-          paymentId: String(allocation.data().paymentId),
-          chargeId: String(allocation.data().chargeId),
-          amountCents: readSafeCents(allocation.data(), 'amountCents'),
-        }))
-      const retryDueAtByCharge = dueAtMillisByChargeId(familyCharges.docs);
+
+      const creditApplications = triggeredAllocations.docs.flatMap((allocation) => {
+        const allocationData = allocation.data();
+
+        // Original allocations are already validated and returned above.
+        if (allocationData.source === 'payment_time') {
+          if (
+            allocationData.triggerId !== paymentId
+            || allocationData.paymentId !== paymentId
+            || allocationData.familyId !== familyId
+          ) {
+            throw new HttpsError(
+              'failed-precondition',
+              `Triggered allocation ${allocation.id} has inconsistent origin data.`,
+            );
+          }
+          return [];
+        }
+
+        if (
+          allocationData.source !== 'credit_application'
+          || allocationData.triggerId !== paymentId
+        ) {
+          throw new HttpsError(
+            'failed-precondition',
+            `Triggered allocation ${allocation.id} has inconsistent origin data.`,
+          );
+        }
+
+        const sourcePaymentId = requireNonEmptyString(
+          allocationData.paymentId,
+          'creditApplication.paymentId',
+        );
+
+        const validatedAllocation = validateStoredPaymentAllocation(
+          allocationData,
+          allocation.id,
+          familyId,
+          sourcePaymentId,
+          familyLedger.chargesById,
+        );
+
+        const sourcePaymentSnapshot = familyLedger.paymentsById.get(sourcePaymentId);
+        const sourcePayment = sourcePaymentSnapshot?.data();
+
+        if (
+          !sourcePaymentSnapshot
+          || !sourcePayment
+          || sourcePayment.id !== sourcePaymentId
+          || sourcePayment.familyId !== familyId
+          || sourcePayment.status !== 'confirmed'
+          || sourcePayment.currency !== SUPPORTED_CURRENCY
+        ) {
+          throw new HttpsError(
+            'failed-precondition',
+            `Credit application ${allocation.id} references an invalid source payment.`,
+          );
+        }
+
+        requireStoredPositiveCents(sourcePayment, 'amountCents');
+
+        return [{
+          paymentId: sourcePaymentId,
+          chargeId: validatedAllocation.chargeId,
+          amountCents: validatedAllocation.amountCents,
+        }];
+      });
+
+      const retryDueAtByCharge = dueAtMillisByChargeId(familyLedger.charges);
       return {
         paymentId,
         created: false,
