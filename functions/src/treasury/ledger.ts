@@ -9,6 +9,7 @@ import {
   type Transaction,
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { requireEFMGAdminPermission } from '../access/access-authorization';
 import {
   ORDINARY_DEBT_START_PERIOD,
   isFamilyEligibleForPeriod,
@@ -46,13 +47,6 @@ const SUPPORTED_CURRENCY = 'ARS';
 const MAX_TRANSACTION_WRITES = 450;
 
 type CallableData = Record<string, unknown>;
-
-function requireAdmin(request: { auth?: { uid: string; token: Record<string, unknown> } }): string {
-  if (!request.auth || request.auth.token.admin !== true) {
-    throw new HttpsError('permission-denied', 'An administrator claim is required.');
-  }
-  return request.auth.uid;
-}
 
 function requireData(data: unknown): CallableData {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -661,10 +655,10 @@ export async function createFamilyChargeForPeriod(
 }
 
 export async function updateFamilyStatusHandler(
-  request: { auth?: { uid: string; token: Record<string, unknown> }; data: unknown },
+  request: { auth?: { uid: string }; data: unknown },
   db: Firestore = getFirestore(),
 ) {
-  requireAdmin(request);
+  await requireEFMGAdminPermission(request, 'families.manage', db);
   const data = requireData(request.data);
   const familyId = requireNonEmptyString(data.familyId, 'familyId');
   if (data.status !== 'active' && data.status !== 'archived') {
@@ -714,10 +708,10 @@ export const updateFamilyStatus = onCall(
 );
 
 export async function setFamilyPrimaryPayerHandler(
-  request: { auth?: { uid: string; token: Record<string, unknown> }; data: unknown },
+  request: { auth?: { uid: string }; data: unknown },
   db: Firestore = getFirestore(),
 ) {
-  requireAdmin(request);
+  await requireEFMGAdminPermission(request, 'families.manage', db);
   const data = requireData(request.data);
   const familyId = requireNonEmptyString(data.familyId, 'familyId');
   if (Object.keys(data).some((key) => !['familyId', 'guardianId'].includes(key))) {
@@ -801,7 +795,12 @@ export const setFamilyPrimaryPayer = onCall(
 );
 
 export const createFamilyCharge = onCall(async (request) => {
-  const createdBy = requireAdmin(request);
+  const db = getFirestore();
+  const createdBy = await requireEFMGAdminPermission(
+    request,
+    'treasury.charges.create',
+    db,
+  );
   const data = requireData(request.data);
   const familyId = requireNonEmptyString(data.familyId, 'familyId');
   const period = requireNonEmptyString(data.period, 'period', 7);
@@ -817,7 +816,7 @@ export const createFamilyCharge = onCall(async (request) => {
     );
   }
   return createFamilyChargeForPeriod(
-    getFirestore(),
+    db,
     familyId,
     period,
     createdBy,
@@ -828,12 +827,16 @@ export const createFamilyCharge = onCall(async (request) => {
 
 export async function recordManualPaymentHandler(
   request: {
-    auth?: { uid: string; token: Record<string, unknown> };
+    auth?: { uid: string };
     data: unknown;
   },
   db: Firestore = getFirestore(),
 ) {
-  const createdBy = requireAdmin(request);
+  const createdBy = await requireEFMGAdminPermission(
+    request,
+    'treasury.payments.record',
+    db,
+  );
   const data = requireData(request.data);
   const familyId = requireNonEmptyString(data.familyId, 'familyId');
   const idempotencyKey = requireNonEmptyString(data.idempotencyKey, 'idempotencyKey', 128);
@@ -1194,10 +1197,14 @@ export const recordManualPayment = onCall(
 );
 
 export async function reverseManualPaymentHandler(
-  request: { auth?: { uid: string; token: Record<string, unknown> }; data: unknown },
+  request: { auth?: { uid: string }; data: unknown },
   db: Firestore = getFirestore(),
 ) {
-  const createdBy = requireAdmin(request);
+  const createdBy = await requireEFMGAdminPermission(
+    request,
+    'treasury.payments.reverse',
+    db,
+  );
   const data = requireData(request.data);
   const paymentId = requireNonEmptyString(data.paymentId, 'paymentId');
   const idempotencyKey = requireNonEmptyString(data.idempotencyKey, 'idempotencyKey', 128);

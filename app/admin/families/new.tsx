@@ -1,4 +1,5 @@
 import {
+  useRef,
   useState,
 } from 'react';
 
@@ -18,6 +19,9 @@ from '../../../components/ui/AppButton';
 import AppText
 from '../../../components/ui/AppText';
 
+import Input
+from '../../../components/ui/Input';
+
 import Header
 from '../../../components/ui/Header';
 
@@ -33,7 +37,7 @@ import {
 
 import {
   createFamily,
-  FAMILY_CREATION_BLOCKED_MESSAGE,
+  createFamilyIdempotencyKey,
 } from '../../../features/families/services/families.service';
 
 import {
@@ -48,16 +52,26 @@ export default function CreateFamilyScreen() {
   const router = useRouter();
   const { COLORS } = useTheme();
   const [status, setStatus] = useState<FamilyStatus>('active');
+  const [displayName, setDisplayName] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const idempotencyKey = useRef<string | null>(null);
 
   async function handleCreate() {
     if (saving) return;
-    setSaving(true);
     setError(null);
 
+    const normalizedDisplayName = displayName.trim();
+    if (normalizedDisplayName.length === 0 || normalizedDisplayName.length > 100) {
+      setError('Ingresá un nombre de referencia de hasta 100 caracteres.');
+      return;
+    }
+
+    setSaving(true);
     try {
-      await createFamily(status);
+      idempotencyKey.current ??= createFamilyIdempotencyKey();
+      await createFamily(normalizedDisplayName, status, idempotencyKey.current);
+      idempotencyKey.current = null;
       router.replace('/admin/families');
     } catch (createError) {
       setError(getFamilyErrorMessage(createError));
@@ -85,9 +99,13 @@ export default function CreateFamilyScreen() {
           gap: SPACING.md,
         }}
       >
-        <AppText>
-          {FAMILY_CREATION_BLOCKED_MESSAGE}
-        </AppText>
+        <Input
+          label="Nombre de referencia"
+          placeholder="Familia González"
+          value={displayName}
+          onChangeText={setDisplayName}
+          maxLength={100}
+        />
 
         <AppText style={{ fontWeight: '700' }}>Estado inicial</AppText>
         <View style={{ flexDirection: 'row', gap: SPACING.sm }}>

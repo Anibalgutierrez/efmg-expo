@@ -47,9 +47,51 @@ const {
   studentIndividualFeeVersionId,
   resolveStudentFeeForPeriod,
   resolveFamilyFees,
+  resolveStudentTariffForPeriod,
+  resolveFamilyTariffSubtotal,
   calculateDiscountCents,
   validateDiscountAgainstSubtotal,
 } = domainModule.exports;
+
+const generalTariff = (overrides = {}) => ({
+  id: 'general-v1',
+  effectivePeriod: '2027-03',
+  revision: 1,
+  amountCents: 10000,
+  currency: 'ARS',
+  reason: 'unit test',
+  changedBy: 'admin-test',
+  changedAt: '2027-02-01T00:00:00Z',
+  ...overrides,
+});
+
+const categoryTariff = (overrides = {}) => ({
+  id: 'category-a-v1',
+  categoryId: 'category-a',
+  effectivePeriod: '2027-03',
+  revision: 1,
+  amountCents: 20000,
+  currency: 'ARS',
+  reason: 'unit test',
+  changedBy: 'admin-test',
+  changedAt: '2027-02-01T00:00:00Z',
+  ...overrides,
+});
+
+const individualTariff = (studentId, overrides = {}) => ({
+  id: `${studentId}-individual-v1`,
+  studentId,
+  effectivePeriod: '2027-03',
+  revision: 1,
+  amountCents: 30000,
+  currency: 'ARS',
+  reason: 'unit test',
+  changedBy: 'admin-test',
+  changedAt: '2027-02-01T00:00:00Z',
+  ...overrides,
+});
+
+const billableStudent = (studentId, categoryId = 'category-a') => ({ studentId, categoryId });
 
 const individualVersions = [
   {
@@ -198,4 +240,341 @@ test('resolveFamilyFees returns full waiver separately from ordinary discount', 
   assert.equal(resolution.coveredCents, 200000);
   assert.equal(resolution.waiverVersionId, 'waiver-v1');
   assert.deepEqual(problems, []);
+});
+
+test('student tariff resolution gives individual rate precedence over category and general', () => {
+  const resolved = resolveStudentTariffForPeriod(
+    billableStudent('student-1'),
+    '2027-03',
+    [individualTariff('student-1')],
+    [categoryTariff()],
+    [generalTariff()],
+  );
+
+  assert.deepEqual(resolved, {
+    studentId: 'student-1',
+    categoryId: 'category-a',
+    amountCents: 30000,
+    currency: 'ARS',
+    source: 'individual',
+    versionId: 'student-1-individual-v1',
+    effectivePeriod: '2027-03',
+    revision: 1,
+  });
+});
+
+test('student tariff resolution gives category rate precedence over general rate', () => {
+  const resolved = resolveStudentTariffForPeriod(
+    billableStudent('student-1'),
+    '2027-03',
+    [],
+    [categoryTariff()],
+    [generalTariff()],
+  );
+
+  assert.equal(resolved.source, 'category');
+  assert.equal(resolved.versionId, 'category-a-v1');
+  assert.equal(resolved.amountCents, 20000);
+});
+
+test('student tariff resolution falls back to the general rate', () => {
+  const resolved = resolveStudentTariffForPeriod(
+    billableStudent('student-1'),
+    '2027-03',
+    [],
+    [],
+    [generalTariff()],
+  );
+
+  assert.equal(resolved.source, 'general');
+  assert.equal(resolved.versionId, 'general-v1');
+  assert.equal(resolved.amountCents, 10000);
+});
+
+test('family tariff subtotal blocks when any supplied billable student has no applicable rate', () => {
+  const resolved = resolveFamilyTariffSubtotal(
+    'family-a',
+    '2027-03',
+    [billableStudent('student-1'), billableStudent('student-2', 'category-missing')],
+    [],
+    [categoryTariff()],
+    [generalTariff({ effectivePeriod: '2027-04' })],
+  );
+
+  assert.equal(resolved.kind, 'blocked');
+  assert.equal(Object.hasOwn(resolved, 'subtotalCents'), false);
+  assert.equal(Object.hasOwn(resolved, 'studentTariffs'), false);
+  assert.equal(resolved.problems.length, 1);
+  assert.equal(resolved.problems[0].studentId, 'student-2');
+  assert.equal(resolved.problems[0].categoryId, 'category-missing');
+});
+
+test('future individual and category versions are not applied before their effective period', () => {
+  const resolved = resolveStudentTariffForPeriod(
+    billableStudent('student-1'),
+    '2027-03',
+    [individualTariff('student-1', { effectivePeriod: '2027-04', revision: 2 })],
+    [categoryTariff({ effectivePeriod: '2027-05', revision: 2 })],
+    [generalTariff({ effectivePeriod: '2027-02' })],
+  );
+
+  assert.equal(resolved.source, 'general');
+  assert.equal(resolved.effectivePeriod, '2027-02');
+  assert.equal(resolved.versionId, 'general-v1');
+});
+
+test('future-only versions leave the student without an applicable rate', () => {
+  const resolved = resolveStudentTariffForPeriod(
+    billableStudent('student-1'),
+    '2027-03',
+    [individualTariff('student-1', { effectivePeriod: '2027-04' })],
+    [categoryTariff({ effectivePeriod: '2027-05' })],
+    [generalTariff({ effectivePeriod: '2027-06' })],
+  );
+
+  assert.equal('reason' in resolved, true);
+});
+
+test('family subtotal includes only the billable students supplied to the domain', () => {
+  const resolved = resolveFamilyTariffSubtotal(
+    'family-a',
+    '2027-03',
+    [billableStudent('student-1')],
+    [individualTariff('student-1'), individualTariff('student-not-billable')],
+    [],
+    [generalTariff()],
+  );
+
+  assert.equal(resolved.kind, 'resolved');
+  assert.equal(resolved.subtotalCents, 30000);
+  assert.deepEqual(resolved.studentTariffs.map((fee) => fee.studentId), ['student-1']);
+  assert.equal(resolved.currency, 'ARS');
+});
+
+test('family tariff subtotal accepts an empty billable-student list as zero subtotal', () => {
+  const resolved = resolveFamilyTariffSubtotal(
+    'family-a', '2027-03', [], [], [], [],
+  );
+
+  assert.deepEqual(resolved, {
+    kind: 'resolved',
+    familyId: 'family-a',
+    period: '2027-03',
+    currency: 'ARS',
+    studentTariffs: [],
+    subtotalCents: 0,
+  });
+});
+
+test('student tariff resolution rejects unsupported currency and invalid amounts', () => {
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'), '2027-03', [], [], [generalTariff({ currency: 'USD' })],
+    ),
+    /Student tariff version is invalid/,
+  );
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'), '2027-03', [], [], [generalTariff({ amountCents: 0 })],
+    ),
+    /Student tariff version is invalid/,
+  );
+});
+
+test('student tariff resolution rejects invalid periods and duplicate billable students', () => {
+  assert.throws(
+    () => resolveStudentTariffForPeriod(billableStudent('student-1'), '2027-13', [], [], []),
+    /valid student, category, and fee period/,
+  );
+  assert.throws(
+    () => resolveFamilyTariffSubtotal(
+      'family-a', '2027-03',
+      [billableStudent('student-1'), billableStudent('student-1')],
+      [], [], [generalTariff()],
+    ),
+    /Duplicate billable student ids/,
+  );
+});
+
+test('student tariff resolution selects the latest applicable effective period', () => {
+  const resolved = resolveStudentTariffForPeriod(
+    billableStudent('student-1'),
+    '2027-04',
+    [],
+    [],
+    [
+      generalTariff({ id: 'general-jan', effectivePeriod: '2027-01', revision: 1 }),
+      generalTariff({ id: 'general-mar', effectivePeriod: '2027-03', revision: 2, amountCents: 30000 }),
+      generalTariff({ id: 'general-may', effectivePeriod: '2027-05', revision: 3, amountCents: 50000 }),
+    ],
+  );
+
+  assert.equal(resolved.source, 'general');
+  assert.equal(resolved.versionId, 'general-mar');
+  assert.equal(resolved.effectivePeriod, '2027-03');
+  assert.equal(resolved.revision, 2);
+  assert.equal(resolved.amountCents, 30000);
+});
+
+test('student tariff resolution selects the highest revision within the selected period', () => {
+  const resolved = resolveStudentTariffForPeriod(
+    billableStudent('student-1'),
+    '2027-03',
+    [],
+    [],
+    [
+      generalTariff({ id: 'general-r1', revision: 1, amountCents: 10000 }),
+      generalTariff({ id: 'general-r3', revision: 3, amountCents: 30000 }),
+      generalTariff({ id: 'general-r2', revision: 2, amountCents: 20000 }),
+    ],
+  );
+
+  assert.equal(resolved.versionId, 'general-r3');
+  assert.equal(resolved.revision, 3);
+  assert.equal(resolved.amountCents, 30000);
+});
+
+test('student tariff resolution rejects duplicate version ids and revisions in an applicable scope', () => {
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'),
+      '2027-03',
+      [],
+      [],
+      [
+        generalTariff({ id: 'duplicate-id', revision: 1 }),
+        generalTariff({ id: 'duplicate-id', revision: 2, effectivePeriod: '2027-04' }),
+      ],
+    ),
+    /invalid or duplicated/,
+  );
+
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'),
+      '2027-03',
+      [],
+      [],
+      [
+        generalTariff({ id: 'revision-one-a', revision: 1, effectivePeriod: '2027-01' }),
+        generalTariff({ id: 'revision-one-b', revision: 1, effectivePeriod: '2027-02' }),
+      ],
+    ),
+    /invalid or duplicated/,
+  );
+});
+
+test('student tariff resolution rejects ambiguous lower-precedence versions too', () => {
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'),
+      '2027-03',
+      [individualTariff('student-1')],
+      [
+        categoryTariff({ id: 'category-duplicate', revision: 1 }),
+        categoryTariff({ id: 'category-duplicate', revision: 2, effectivePeriod: '2027-04' }),
+      ],
+      [generalTariff()],
+    ),
+    /invalid or duplicated/,
+  );
+});
+
+test('student tariff resolution rejects malformed individual and category scope identifiers before fallback', () => {
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'),
+      '2027-03',
+      [individualTariff('student-other', { studentId: '' })],
+      [],
+      [generalTariff()],
+    ),
+    /Tariff student id is invalid/,
+  );
+
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'),
+      '2027-03',
+      [],
+      [categoryTariff({ categoryId: 'invalid/category' })],
+      [generalTariff()],
+    ),
+    /Tariff category id is invalid/,
+  );
+});
+
+test('student tariff resolution rejects invalid identifiers and audit metadata', () => {
+  for (const invalidId of ['', '   ', 'student/child', `${'x'.repeat(141)}`]) {
+    assert.throws(
+      () => resolveStudentTariffForPeriod(
+        billableStudent('student-1'), '2027-03', [], [], [generalTariff({ id: invalidId })],
+      ),
+      /Student tariff version is invalid/,
+    );
+  }
+
+  assert.throws(
+    () => resolveFamilyTariffSubtotal('family/invalid', '2027-03', [], [], [], []),
+    /valid family id/,
+  );
+  assert.throws(
+    () => resolveStudentTariffForPeriod(
+      billableStudent('student-1'), '2027-03', [], [],
+      [generalTariff({ effectivePeriod: '2027-13' })],
+    ),
+    /Student tariff version is invalid/,
+  );
+  assert.throws(
+    () => resolveFamilyTariffSubtotal(
+      'family-a', '2027-03', [billableStudent('student-1', 'category/invalid')], [], [], [],
+    ),
+    /valid id and category/,
+  );
+
+  for (const auditOverrides of [
+    { reason: '' },
+    { changedBy: '  ' },
+    { changedAt: 'not-a-date' },
+  ]) {
+    assert.throws(
+      () => resolveStudentTariffForPeriod(
+        billableStudent('student-1'),
+        '2027-03',
+        [],
+        [],
+        [generalTariff(auditOverrides)],
+      ),
+      /Fee version audit metadata is invalid/,
+    );
+  }
+});
+
+test('student tariff resolution rejects fractional, negative, and unsafe amounts', () => {
+  for (const amountCents of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(
+      () => resolveStudentTariffForPeriod(
+        billableStudent('student-1'),
+        '2027-03',
+        [],
+        [],
+        [generalTariff({ amountCents })],
+      ),
+      /Student tariff version is invalid/,
+    );
+  }
+});
+
+test('family tariff subtotal rejects an unsafe sum of individually valid rates', () => {
+  assert.throws(
+    () => resolveFamilyTariffSubtotal(
+      'family-a',
+      '2027-03',
+      [billableStudent('student-1'), billableStudent('student-2')],
+      [],
+      [],
+      [generalTariff({ amountCents: Number.MAX_SAFE_INTEGER })],
+    ),
+    /subtotal exceeds the safe integer range/,
+  );
 });

@@ -133,8 +133,13 @@ export default function FamiliesScreen() {
               <Card>
                 <View style={{ gap: SPACING.sm }}>
                   <AppText style={{ fontWeight: '700' }}>
-                    Familia {family.id}
+                    {family.displayName ?? `Familia (ID: ${family.id})`}
                   </AppText>
+                  {family.displayName && (
+                    <AppText style={{ color: COLORS.textSecondary }}>
+                      ID: {family.id}
+                    </AppText>
+                  )}
                   <AppText
                     style={{
                       color: family.status === 'active'

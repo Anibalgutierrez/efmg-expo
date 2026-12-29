@@ -15,7 +15,7 @@ const {
 } = require('../functions/lib/treasury/ledger.js');
 
 const adminRequest = (data) => ({
-  auth: { uid: 'admin-user', token: { admin: true } },
+  auth: { uid: 'admin-user' },
   data,
 });
 
@@ -30,6 +30,13 @@ function createMockFirestore({ family, guardian, links = [] }) {
     doc(id) {
       return reference(`${path}/${id}`);
     },
+    async get() {
+      const value = snapshots.get(path);
+      return {
+        exists: value !== undefined,
+        data: () => value,
+      };
+    },
   });
   const collection = (path) => ({
     path,
@@ -40,6 +47,12 @@ function createMockFirestore({ family, guardian, links = [] }) {
   const snapshots = new Map([
     ['families/family-a', family],
     ['guardians/guardian-a', guardian],
+    ['efmg2AdminAccess/admin-user', {
+      uid: 'admin-user',
+      status: 'active',
+      permissions: ['families.manage'],
+      schemaVersion: 1,
+    }],
   ]);
   const linksPath = 'families/family-a/familyGuardianLinks';
   return {
@@ -102,7 +115,7 @@ test('family link callable requires authenticated admin authorization', async ()
       guardianId: 'guardian-a',
       relationship: 'tutor',
     } }, db),
-    (error) => error.code === 'permission-denied',
+    (error) => error.code === 'unauthenticated',
   );
   await assert.rejects(
     updateFamilyGuardianLinkHandler({

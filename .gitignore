@@ -44,3 +44,14 @@ yarn-error.*
 .firebase/*.cache
 /emulator.log
 /firestore-debug.log
+/emulator-data/*
+!/emulator-data/.gitignore
+
+# Local Firebase exports contain Auth and Firestore data.
+/firebase-export-*/
+
+# Per-run emulator configuration is local and may include machine-specific values.
+/.firebase-emulators-families-*.json
+
+# Local editor MCP configuration may contain private server settings.
+/.vscode/mcp.json

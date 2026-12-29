@@ -4,14 +4,9 @@ import {
   type Firestore,
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { requireEFMGAdminAnyPermission } from '../access/access-authorization';
 
 type LinkStatus = 'active' | 'revoked';
-
-function requireAdmin(request: { auth?: { uid: string; token: Record<string, unknown> } }): void {
-  if (!request.auth || request.auth.token.admin !== true) {
-    throw new HttpsError('permission-denied', 'An administrator claim is required.');
-  }
-}
 
 function requireId(value: unknown, fieldName: string): string {
   if (
@@ -27,12 +22,16 @@ function requireId(value: unknown, fieldName: string): string {
 
 export async function updateFamilyGuardianLinkHandler(
   request: {
-    auth?: { uid: string; token: Record<string, unknown> };
+    auth?: { uid: string };
     data: unknown;
   },
   db: Firestore = getFirestore(),
 ) {
-  requireAdmin(request);
+  await requireEFMGAdminAnyPermission(
+    request,
+    ['families.manage', 'families.guardians.manage'],
+    db,
+  );
   const data = request.data as Record<string, unknown> | null;
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new HttpsError('invalid-argument', 'Request data must be an object.');

@@ -1,15 +1,10 @@
 import {
   Timestamp,
   collection,
-  deleteField,
   doc,
   getDoc,
   getDocs,
   query,
-  runTransaction,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
 } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
@@ -26,6 +21,9 @@ import type {
   Guardian,
   GuardianStatus,
 } from '../types/guardian.types';
+import {
+  resolveMyAccess,
+} from '../../access/services/resolved-access.service';
 
 const FAMILIES_COLLECTION = 'families';
 const GUARDIANS_COLLECTION = 'guardians';
@@ -47,6 +45,7 @@ export type CreateGuardianProfileInput = {
   lastName: string;
   phone: string;
   email?: string;
+  allowPotentialDuplicates?: boolean;
 };
 
 export type UpdateGuardianProfileInput = {
@@ -54,8 +53,43 @@ export type UpdateGuardianProfileInput = {
   lastName?: string;
   phone?: string;
   email?: string | null;
+  confirmEmail?: boolean;
   status?: 'active' | 'inactive';
 };
+
+export type GuardianAccountLinkState = {
+  guardianId: string;
+  account: {
+    uid: string;
+    lastOperationId: string;
+  } | null;
+  invitation: {
+    operationId: string;
+    status: 'pending' | 'expired';
+    expiresAtMillis: number;
+  } | null;
+};
+
+export type GuardianAccountLinkOperation = {
+  operationId: string;
+  operationType: 'link' | 'change' | 'revoke';
+  status: 'pending' | 'completed' | 'expired' | 'rejected' | 'cancelled';
+  guardianId: string;
+};
+
+export type GuardianAccountLinkResult = {
+  guardianId: string;
+  status: 'active' | 'revoked';
+  previousUid: string | null;
+  uid: string | null;
+};
+
+function hasOnlyKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
 
 function requireAuthenticatedUserId(): string {
   const userId = auth.currentUser?.uid;
@@ -152,6 +186,10 @@ function isGuardian(data: unknown, guardianId: string): data is Guardian {
     && (guardian.lastName === undefined || typeof guardian.lastName === 'string')
     && (guardian.phone === undefined || typeof guardian.phone === 'string')
     && (guardian.email === undefined || typeof guardian.email === 'string')
+    && (guardian.emailConfirmedByAdminAt === undefined
+      || guardian.emailConfirmedByAdminAt instanceof Timestamp)
+    && (guardian.emailConfirmedByAdminUid === undefined
+      || typeof guardian.emailConfirmedByAdminUid === 'string')
     && guardian.createdAt instanceof Timestamp
     && guardian.updatedAt instanceof Timestamp
     && typeof guardian.createdBy === 'string';
@@ -181,8 +219,16 @@ function guardianRef(guardianId: string) {
   return doc(db, GUARDIANS_COLLECTION, guardianId);
 }
 
-function familyRef(familyId: string) {
-  return doc(db, FAMILIES_COLLECTION, familyId);
+export function createGuardianProfileIdempotencyKey(): string {
+  return doc(collection(db, 'guardianProfileCreationOperations')).id;
+}
+
+export function createFamilyGuardianLinkIdempotencyKey(): string {
+  return doc(collection(db, 'familyGuardianLinkCreationOperations')).id;
+}
+
+export function createGuardianAccountLinkIdempotencyKey(): string {
+  return doc(collection(db, 'guardianAccountLinkOperations')).id;
 }
 
 function familyGuardianLinkRef(familyId: string, guardianId: string) {
@@ -195,10 +241,22 @@ function familyGuardianLinkRef(familyId: string, guardianId: string) {
   );
 }
 
-export async function getGuardianProfile(guardianId: string): Promise<Guardian | null> {
+export async function getGuardianProfile(guardianId?: string): Promise<Guardian | null> {
   requireAuthenticatedUserId();
-  assertId(guardianId, 'guardianId');
-  const snapshot = await getDoc(guardianRef(guardianId));
+  const resolvedAccess = await resolveMyAccess();
+  let profileId: string;
+  if (resolvedAccess.canManageFamilyGuardians) {
+    if (!guardianId) throw new Error('guardianId is required for administrative profile reads.');
+    profileId = guardianId;
+  } else {
+    if (!resolvedAccess.guardianId) return null;
+    if (guardianId !== undefined && guardianId !== resolvedAccess.guardianId) {
+      throw new Error('A family account can only read its resolved guardian profile.');
+    }
+    profileId = resolvedAccess.guardianId;
+  }
+  assertId(profileId, 'guardianId');
+  const snapshot = await getDoc(guardianRef(profileId));
 
   if (!snapshot.exists()) {
     return null;
@@ -227,24 +285,23 @@ export async function listGuardianProfiles(): Promise<Guardian[]> {
 
 export async function createGuardianProfile(
   input: CreateGuardianProfileInput,
+  idempotencyKey = createGuardianProfileIdempotencyKey(),
 ): Promise<string> {
-  const createdBy = requireAuthenticatedUserId();
+  requireAuthenticatedUserId();
   assertGuardianProfile(input);
-  const ref = doc(collection(db, GUARDIANS_COLLECTION));
-
-  await setDoc(ref, {
-    id: ref.id,
+  const create = httpsCallable<
+    CreateGuardianProfileInput & { idempotencyKey: string },
+    { guardianId: string }
+  >(getFunctions(auth.app), 'createGuardianProfile');
+  const result = await create({
+    ...input,
     firstName: input.firstName.trim(),
     lastName: input.lastName.trim(),
     phone: input.phone.trim(),
     ...(input.email !== undefined ? { email: input.email.trim().toLowerCase() } : {}),
-    status: 'active',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    createdBy,
+    idempotencyKey,
   });
-
-  return ref.id;
+  return result.data.guardianId;
 }
 
 export async function updateGuardianProfile(
@@ -288,22 +345,238 @@ export async function updateGuardianProfile(
       : { email: input.email }),
   });
 
-  const updates: Record<string, unknown> = {
+  const update = httpsCallable<
+    {
+      guardianId: string;
+      firstName: string;
+      lastName: string;
+      phone: string;
+      email?: string | null;
+      confirmEmail?: boolean;
+      status?: 'active' | 'inactive';
+    },
+    { guardianId: string }
+  >(getFunctions(auth.app), 'updateGuardianProfile');
+  await update({
+    guardianId,
     firstName: firstName.trim(),
     lastName: lastName.trim(),
     phone: phone.trim(),
-    updatedAt: serverTimestamp(),
-  };
-  if (input.email === null) {
-    updates.email = deleteField();
-  } else if (input.email !== undefined) {
-    updates.email = input.email.trim().toLowerCase();
-  }
-  if (input.status !== undefined) {
-    updates.status = input.status;
-  }
+    ...(input.email !== undefined ? { email: input.email } : {}),
+    ...(input.confirmEmail !== undefined ? { confirmEmail: input.confirmEmail } : {}),
+    ...(input.status !== undefined ? { status: input.status } : {}),
+  });
+}
 
-  await updateDoc(ref, updates);
+function isGuardianAccountLinkState(value: unknown, guardianId: string): value is GuardianAccountLinkState {
+  if (!value || typeof value !== 'object') return false;
+  const state = value as Record<string, unknown>;
+  if (
+    state.guardianId !== guardianId
+    || !hasOnlyKeys(state, ['guardianId', 'account', 'invitation'])
+    || !Object.prototype.hasOwnProperty.call(state, 'account')
+    || !Object.prototype.hasOwnProperty.call(state, 'invitation')
+  ) return false;
+  if (state.account !== null) {
+    if (!state.account || typeof state.account !== 'object') return false;
+    const account = state.account as Record<string, unknown>;
+    if (
+      !hasOnlyKeys(account, ['uid', 'lastOperationId'])
+      || typeof account.uid !== 'string'
+      || typeof account.lastOperationId !== 'string'
+    ) return false;
+  }
+  if (state.invitation !== null) {
+    if (!state.invitation || typeof state.invitation !== 'object') return false;
+    const invitation = state.invitation as Record<string, unknown>;
+    if (
+      !hasOnlyKeys(invitation, ['operationId', 'status', 'expiresAtMillis'])
+      || typeof invitation.operationId !== 'string'
+      || (invitation.status !== 'pending' && invitation.status !== 'expired')
+      || typeof invitation.expiresAtMillis !== 'number'
+      || !Number.isFinite(invitation.expiresAtMillis)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isGuardianAccountLinkOperation(
+  value: unknown,
+  expectedGuardianId?: string,
+): value is GuardianAccountLinkOperation {
+  if (!value || typeof value !== 'object') return false;
+  const operation = value as Record<string, unknown>;
+  return hasOnlyKeys(operation, [
+    'operationId',
+    'operationType',
+    'status',
+    'guardianId',
+    'expiresAt',
+    'acceptedByUid',
+    'result',
+    'rejectionCode',
+  ])
+    && typeof operation.guardianId === 'string'
+    && (expectedGuardianId === undefined || operation.guardianId === expectedGuardianId)
+    && typeof operation.operationId === 'string'
+    && ['link', 'change', 'revoke'].includes(String(operation.operationType))
+    && ['pending', 'completed', 'expired', 'rejected', 'cancelled'].includes(String(operation.status));
+}
+
+function isGuardianAccountLinkResult(value: unknown): value is GuardianAccountLinkResult {
+  if (!value || typeof value !== 'object') return false;
+  const result = value as Record<string, unknown>;
+  return hasOnlyKeys(result, ['guardianId', 'status', 'previousUid', 'uid'])
+    && typeof result.guardianId === 'string'
+    && (result.status === 'active' || result.status === 'revoked')
+    && (result.previousUid === null || typeof result.previousUid === 'string')
+    && (result.uid === null || typeof result.uid === 'string');
+}
+
+export async function getGuardianAccountLinkState(
+  guardianId: string,
+): Promise<GuardianAccountLinkState> {
+  requireAuthenticatedUserId();
+  assertId(guardianId, 'guardianId');
+  const getState = httpsCallable<
+    { guardianId: string },
+    GuardianAccountLinkState
+  >(getFunctions(auth.app), 'getGuardianAccountLinkState');
+  const result = await getState({ guardianId });
+  if (!isGuardianAccountLinkState(result.data, guardianId)) {
+    throw new Error('The guardian account-link state response is invalid.');
+  }
+  return result.data;
+}
+
+export async function startGuardianAccountLink(
+  guardianId: string,
+  idempotencyKey = createGuardianAccountLinkIdempotencyKey(),
+): Promise<GuardianAccountLinkOperation> {
+  requireAuthenticatedUserId();
+  assertId(guardianId, 'guardianId');
+  const start = httpsCallable<
+    { guardianId: string; idempotencyKey: string },
+    GuardianAccountLinkOperation
+  >(getFunctions(auth.app), 'startGuardianAccountLink');
+  const result = await start({ guardianId, idempotencyKey });
+  if (!isGuardianAccountLinkOperation(result.data, guardianId)) {
+    throw new Error('The guardian invitation response is invalid.');
+  }
+  return result.data;
+}
+
+export type ManualGuardianInvitationResponse = {
+  operation: GuardianAccountLinkOperation;
+  invitationUrl: string | null;
+};
+
+export async function startManualGuardianAccountLink(
+  guardianId: string,
+  idempotencyKey = createGuardianAccountLinkIdempotencyKey(),
+): Promise<ManualGuardianInvitationResponse> {
+  requireAuthenticatedUserId();
+  assertId(guardianId, 'guardianId');
+  const start = httpsCallable<
+    { guardianId: string; idempotencyKey: string },
+    ManualGuardianInvitationResponse
+  >(getFunctions(auth.app), 'startManualGuardianAccountLink');
+  const result = await start({ guardianId, idempotencyKey });
+  const payload = result.data;
+  if (
+    !payload
+    || typeof payload !== 'object'
+    || !isGuardianAccountLinkOperation(payload.operation, guardianId)
+    || !(payload.invitationUrl === null || typeof payload.invitationUrl === 'string')
+  ) {
+    throw new Error('The manual guardian invitation response is invalid.');
+  }
+  if (payload.invitationUrl !== null) {
+    let invitationUrl: URL;
+    try {
+      invitationUrl = new URL(payload.invitationUrl);
+    } catch {
+      throw new Error('The manual guardian invitation response is invalid.');
+    }
+    if (
+      invitationUrl.protocol !== 'https:'
+      || invitationUrl.pathname !== '/guardian-invitation'
+      || invitationUrl.searchParams.get('operationId') !== payload.operation.operationId
+      || !/^#token=[A-Za-z0-9_-]{43}$/.test(invitationUrl.hash)
+    ) {
+      throw new Error('The manual guardian invitation response is invalid.');
+    }
+  }
+  return payload;
+}
+
+export async function cancelGuardianAccountLinkOperation(
+  operationId: string,
+): Promise<GuardianAccountLinkOperation> {
+  requireAuthenticatedUserId();
+  assertId(operationId, 'operationId');
+  const cancel = httpsCallable<
+    { operationId: string },
+    GuardianAccountLinkOperation
+  >(getFunctions(auth.app), 'cancelGuardianAccountLinkOperation');
+  const result = await cancel({ operationId });
+  if (!isGuardianAccountLinkOperation(result.data)) {
+    throw new Error('The guardian invitation cancellation response is invalid.');
+  }
+  return result.data;
+}
+
+export async function revokeGuardianAccount(
+  guardianId: string,
+  uid: string,
+  expectedLastOperationId: string,
+  idempotencyKey = createGuardianAccountLinkIdempotencyKey(),
+): Promise<GuardianAccountLinkResult> {
+  requireAuthenticatedUserId();
+  assertId(guardianId, 'guardianId');
+  assertId(uid, 'uid');
+  assertId(expectedLastOperationId, 'expectedLastOperationId');
+  const revoke = httpsCallable<
+    {
+      guardianId: string;
+      uid: string;
+      expectedLastOperationId: string;
+      idempotencyKey: string;
+    },
+    GuardianAccountLinkResult
+  >(getFunctions(auth.app), 'revokeGuardianAccount');
+  const result = await revoke({
+    guardianId,
+    uid,
+    expectedLastOperationId,
+    idempotencyKey,
+  });
+  if (!isGuardianAccountLinkResult(result.data) || result.data.guardianId !== guardianId) {
+    throw new Error('The guardian account-revocation response is invalid.');
+  }
+  return result.data;
+}
+
+export async function acceptGuardianAccountLink(
+  operationId: string,
+  invitationToken: string,
+): Promise<GuardianAccountLinkResult> {
+  requireAuthenticatedUserId();
+  assertId(operationId, 'operationId');
+  if (typeof invitationToken !== 'string' || invitationToken.length === 0) {
+    throw new Error('A guardian invitation token is required.');
+  }
+  const accept = httpsCallable<
+    { operationId: string; invitationToken: string },
+    GuardianAccountLinkResult
+  >(getFunctions(auth.app), 'acceptGuardianAccountLinkOperation');
+  const result = await accept({ operationId, invitationToken });
+  if (!isGuardianAccountLinkResult(result.data) || result.data.uid !== auth.currentUser?.uid) {
+    throw new Error('The guardian account-link acceptance response is invalid.');
+  }
+  return result.data;
 }
 
 export async function updateGuardianStatus(
@@ -334,10 +607,11 @@ export async function updateGuardianStatus(
     throw new Error('Only legacy guardian profiles can use the disabled status.');
   }
 
-  await updateDoc(ref, {
-    status,
-    updatedAt: serverTimestamp(),
-  });
+  const update = httpsCallable<
+    { guardianId: string; status: GuardianStatus },
+    { guardianId: string }
+  >(getFunctions(auth.app), 'updateGuardianProfile');
+  await update({ guardianId, status });
 }
 
 export async function getFamilyGuardianLink(
@@ -389,41 +663,20 @@ export async function listFamilyGuardianLinks(
 
 export async function createFamilyGuardianLink(
   input: CreateFamilyGuardianLinkInput,
+  idempotencyKey = createFamilyGuardianLinkIdempotencyKey(),
 ): Promise<void> {
-  const createdBy = requireAuthenticatedUserId();
+  requireAuthenticatedUserId();
   assertId(input.familyId, 'familyId');
   assertId(input.guardianId, 'guardianId');
   assertRelationship(input.relationship);
-
-  const ref = familyGuardianLinkRef(input.familyId, input.guardianId);
-  await runTransaction(db, async (transaction) => {
-    const [existingLink, familySnapshot, guardianSnapshot] = await Promise.all([
-      transaction.get(ref),
-      transaction.get(familyRef(input.familyId)),
-      transaction.get(guardianRef(input.guardianId)),
-    ]);
-
-    if (existingLink.exists()) {
-      throw new Error(
-        `Family guardian link ${input.familyId}/${input.guardianId} already exists.`,
-      );
-    }
-    if (!familySnapshot.exists() || familySnapshot.data().status !== 'active') {
-      throw new Error(`Family ${input.familyId} does not exist or is not active.`);
-    }
-    if (!guardianSnapshot.exists() || guardianSnapshot.data().status !== 'active') {
-      throw new Error(`Guardian ${input.guardianId} does not exist or is not active.`);
-    }
-
-    transaction.set(ref, {
-      id: input.guardianId,
-      familyId: input.familyId,
-      guardianId: input.guardianId,
-      relationship: input.relationship.trim(),
-      status: 'active',
-      createdAt: serverTimestamp(),
-      createdBy,
-    });
+  const create = httpsCallable<
+    CreateFamilyGuardianLinkInput & { idempotencyKey: string },
+    { familyId: string; guardianId: string }
+  >(getFunctions(auth.app), 'createFamilyGuardianLink');
+  await create({
+    ...input,
+    relationship: input.relationship.trim(),
+    idempotencyKey,
   });
 }
 

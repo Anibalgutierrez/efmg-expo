@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, ScrollView, View } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import AppButton from '../../../components/ui/AppButton';
 import AppText from '../../../components/ui/AppText';
@@ -10,7 +10,10 @@ import Input from '../../../components/ui/Input';
 import Screen from '../../../components/ui/Screen';
 import useTheme from '../../../hooks/useTheme';
 import {
+  createFamilyGuardianLink,
+  createFamilyGuardianLinkIdempotencyKey,
   createGuardianProfile,
+  createGuardianProfileIdempotencyKey,
   listGuardianProfiles,
 } from '../../../features/families/services/guardians.service';
 import { getFamilyErrorMessage } from '../../../features/families/utils/family-error';
@@ -58,6 +61,7 @@ function validateGuardianInput(
 
 export default function NewGuardianScreen() {
   const router = useRouter();
+  const { familyId } = useLocalSearchParams<{ familyId?: string }>();
   const { COLORS } = useTheme();
   const [guardians, setGuardians] = useState<Guardian[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,9 +70,17 @@ export default function NewGuardianScreen() {
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [relationship, setRelationship] = useState('');
   const [matches, setMatches] = useState<Guardian[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [createdGuardianId, setCreatedGuardianId] = useState<string | null>(null);
+  const [profileCreationKey, setProfileCreationKey] = useState(
+    createGuardianProfileIdempotencyKey,
+  );
+  const [familyLinkCreationKey, setFamilyLinkCreationKey] = useState(
+    createFamilyGuardianLinkIdempotencyKey,
+  );
 
   const loadGuardians = useCallback(async () => {
     setLoading(true);
@@ -109,18 +121,45 @@ export default function NewGuardianScreen() {
     });
   }
 
-  async function saveGuardian() {
+  async function saveGuardian(allowPotentialDuplicates = false) {
     setSaving(true);
     setError(null);
     try {
-      await createGuardianProfile({
+      const guardianId = createdGuardianId ?? await createGuardianProfile({
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         phone: phone.trim(),
         ...(email.trim() ? { email: email.trim() } : {}),
-      });
-      router.replace('/admin/guardians');
+        allowPotentialDuplicates,
+      }, profileCreationKey);
+      setCreatedGuardianId(guardianId);
+      if (familyId) {
+        await createFamilyGuardianLink({
+          familyId,
+          guardianId,
+          relationship: relationship.trim(),
+        }, familyLinkCreationKey);
+        router.replace(
+          `/admin/guardians/${encodeURIComponent(guardianId)}?familyId=${encodeURIComponent(familyId)}`,
+        );
+      } else {
+        router.replace(`/admin/guardians/${encodeURIComponent(guardianId)}`);
+      }
     } catch (saveError) {
+      const callableError = saveError as {
+        code?: unknown;
+        details?: { duplicateGuardianIds?: unknown };
+      };
+      const duplicateIds = callableError.details?.duplicateGuardianIds;
+      if (
+        callableError.code === 'functions/already-exists'
+        && Array.isArray(duplicateIds)
+      ) {
+        const duplicateIdSet = new Set(duplicateIds.filter(
+          (id): id is string => typeof id === 'string',
+        ));
+        setMatches(guardians.filter((guardian) => duplicateIdSet.has(guardian.id)));
+      }
       setError(getFamilyErrorMessage(saveError));
     } finally {
       setSaving(false);
@@ -132,6 +171,10 @@ export default function NewGuardianScreen() {
     const validationError = validateGuardianInput(firstName, lastName, phone, email);
     setError(validationError);
     if (validationError) return;
+    if (familyId && (!relationship.trim() || relationship.trim().length > 80)) {
+      setError('La relación es obligatoria y no puede superar los 80 caracteres.');
+      return;
+    }
 
     const possibleMatches = findPossibleMatches();
     if (possibleMatches.length > 0) {
@@ -145,7 +188,7 @@ export default function NewGuardianScreen() {
   return (
     <Screen>
       <Header
-        title="Registrar responsable"
+        title={familyId ? 'Registrar y vincular responsable' : 'Registrar responsable'}
         onBack={() => {
           if (router.canGoBack()) router.back();
           else router.replace('/admin/guardians');
@@ -162,28 +205,51 @@ export default function NewGuardianScreen() {
         {!loadingError && !loading ? (
           <>
             <AppText>
-              Se creará un perfil administrativo con ID automático. Esto no crea una cuenta de acceso ni un vínculo familiar.
+              Se creará un perfil administrativo con ID automático. Esto no crea una cuenta de acceso.
             </AppText>
-            <Input label="Nombre *" value={firstName} onChangeText={(value) => {
-              setFirstName(value);
-              setMatches([]);
-            }} />
-            <Input label="Apellido *" value={lastName} onChangeText={(value) => {
-              setLastName(value);
-              setMatches([]);
-            }} />
-            <Input label="Teléfono *" value={phone} onChangeText={(value) => {
-              setPhone(value);
-              setMatches([]);
-            }} />
-            <Input label="Email (opcional)" value={email} onChangeText={(value) => {
-              setEmail(value);
-              setMatches([]);
-            }} />
+            {createdGuardianId ? (
+              <AppText>
+                Perfil creado ({createdGuardianId}). Reintentá para completar el vínculo familiar.
+              </AppText>
+            ) : (
+              <>
+                <Input label="Nombre *" value={firstName} onChangeText={(value) => {
+                  setFirstName(value);
+                  setMatches([]);
+                  setProfileCreationKey(createGuardianProfileIdempotencyKey());
+                }} />
+                <Input label="Apellido *" value={lastName} onChangeText={(value) => {
+                  setLastName(value);
+                  setMatches([]);
+                  setProfileCreationKey(createGuardianProfileIdempotencyKey());
+                }} />
+                <Input label="Teléfono *" value={phone} onChangeText={(value) => {
+                  setPhone(value);
+                  setMatches([]);
+                  setProfileCreationKey(createGuardianProfileIdempotencyKey());
+                }} />
+                <Input label="Email (opcional)" value={email} onChangeText={(value) => {
+                  setEmail(value);
+                  setMatches([]);
+                  setProfileCreationKey(createGuardianProfileIdempotencyKey());
+                }} />
+                {familyId ? (
+                  <Input
+                    label="Relación con la familia *"
+                    placeholder="Ej.: madre, padre, tutor"
+                    value={relationship}
+                    onChangeText={(value) => {
+                      setRelationship(value);
+                      setFamilyLinkCreationKey(createFamilyGuardianLinkIdempotencyKey());
+                    }}
+                  />
+                ) : null}
+              </>
+            )}
 
             {error ? <AppText style={{ color: COLORS.danger }}>{error}</AppText> : null}
 
-            {matches.length > 0 ? (
+            {matches.length > 0 && !createdGuardianId ? (
               <Card>
                 <View style={{ gap: SPACING.md }}>
                   <AppText style={{ fontWeight: '700' }}>
@@ -209,7 +275,7 @@ export default function NewGuardianScreen() {
                   ))}
                   <AppButton
                     title="Registrar de todos modos"
-                    onPress={() => void saveGuardian()}
+                    onPress={() => void saveGuardian(true)}
                     loading={saving}
                     disabled={saving}
                   />
@@ -222,8 +288,12 @@ export default function NewGuardianScreen() {
               </Card>
             ) : (
               <AppButton
-                title="Continuar"
-                onPress={() => void handleSubmit()}
+                title={createdGuardianId
+                  ? 'Reintentar asociación'
+                  : familyId ? 'Crear responsable y vincular' : 'Continuar'}
+                onPress={() => void (createdGuardianId
+                  ? saveGuardian()
+                  : handleSubmit())}
                 loading={saving}
                 disabled={saving}
               />

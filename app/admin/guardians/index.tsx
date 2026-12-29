@@ -93,6 +93,10 @@ export default function GuardiansScreen() {
               {guardian.phone ? <AppText>Teléfono: {guardian.phone}</AppText> : null}
               {guardian.email ? <AppText>Email: {guardian.email}</AppText> : null}
               <AppText>ID: {guardian.id}</AppText>
+              <AppButton
+                title="Consultar y administrar cuenta"
+                onPress={() => router.push(`/admin/guardians/${encodeURIComponent(guardian.id)}`)}
+              />
             </View>
           </Card>
         ))}

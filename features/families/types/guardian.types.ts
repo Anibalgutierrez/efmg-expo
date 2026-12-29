@@ -10,6 +10,8 @@ export interface Guardian {
   lastName?: string;
   phone?: string;
   email?: string;
+  emailConfirmedByAdminAt?: Timestamp;
+  emailConfirmedByAdminUid?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   createdBy: string;

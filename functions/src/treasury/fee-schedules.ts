@@ -7,11 +7,12 @@ import {
   type Transaction,
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { requireEFMGAdminPermission } from '../access/access-authorization';
 import { monthlyChargeId } from './monthly-charges-domain';
 import { isValidFeePeriod, type FamilyDiscount } from './fee-schedule-domain';
 
 type CallableRequest = {
-  auth?: { uid: string; token: Record<string, unknown> };
+  auth?: { uid: string };
   data: unknown;
 };
 
@@ -23,13 +24,6 @@ type FeeVersionResult = {
   revision: number;
   created: boolean;
 };
-
-function requireAdmin(request: CallableRequest): string {
-  if (!request.auth || request.auth.token.admin !== true) {
-    throw new HttpsError('permission-denied', 'An administrator claim is required.');
-  }
-  return request.auth.uid;
-}
 
 function requireData(data: unknown, allowedKeys: readonly string[]): CallableData {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -321,7 +315,11 @@ export async function setStudentMonthlyFeeHandler(
   request: CallableRequest,
   db: Firestore = getFirestore(),
 ): Promise<FeeVersionResult> {
-  const changedBy = requireAdmin(request);
+  const changedBy = await requireEFMGAdminPermission(
+    request,
+    'treasury.rates.manage',
+    db,
+  );
   const data = requireData(request.data, [
     'studentId',
     'effectivePeriod',
@@ -423,7 +421,11 @@ export async function setFamilyDiscountHandler(
   request: CallableRequest,
   db: Firestore = getFirestore(),
 ): Promise<FeeVersionResult> {
-  const changedBy = requireAdmin(request);
+  const changedBy = await requireEFMGAdminPermission(
+    request,
+    'treasury.rates.manage',
+    db,
+  );
   const data = requireData(request.data, [
     'familyId',
     'effectivePeriod',

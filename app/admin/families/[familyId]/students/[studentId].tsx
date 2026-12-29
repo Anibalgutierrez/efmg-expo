@@ -13,7 +13,7 @@ import AdministrativeStudentForm from '../../../../../features/students/componen
 import type { AdministrativeStudentFormValues } from '../../../../../features/students/components/AdministrativeStudentForm';
 import {
   getAdministrativeStudent,
-  STUDENT_WRITE_BLOCKED_MESSAGE,
+  STUDENT_UPDATE_BLOCKED_MESSAGE,
   updateAdministrativeStudent,
 } from '../../../../../features/students/services/administrative-students.service';
 import type { AdministrativeStudent } from '../../../../../features/students/types/administrative-student.types';
@@ -111,7 +111,7 @@ export default function AdministrativeStudentDetailsScreen() {
         {!loading && student && family ? (
           <>
             <AppText>Familia: {family.id}</AppText>
-            <AppText>{STUDENT_WRITE_BLOCKED_MESSAGE}</AppText>
+            <AppText>{STUDENT_UPDATE_BLOCKED_MESSAGE}</AppText>
             <AdministrativeStudentForm
               key={student.id}
               familyId={student.familyId}

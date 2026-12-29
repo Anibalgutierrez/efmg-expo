@@ -11,6 +11,7 @@ import Screen from '../../../../../components/ui/Screen';
 import useTheme from '../../../../../hooks/useTheme';
 import { getFamily } from '../../../../../features/families/services/families.service';
 import {
+  createFamilyGuardianLinkIdempotencyKey,
   createFamilyGuardianLink,
   getFamilyGuardianLink,
   listGuardianProfiles,
@@ -44,6 +45,9 @@ export default function FamilyGuardiansScreen() {
   const [newRelationship, setNewRelationship] = useState('');
   const [creatingLink, setCreatingLink] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [createLinkIdempotencyKey, setCreateLinkIdempotencyKey] = useState(
+    createFamilyGuardianLinkIdempotencyKey,
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -122,10 +126,11 @@ export default function FamilyGuardiansScreen() {
         familyId: family.id,
         guardianId: selectedGuardianId,
         relationship: newRelationship.trim(),
-      });
+      }, createLinkIdempotencyKey);
       setSelectedGuardianId(null);
       setNewRelationship('');
       setGuardianSearch('');
+      setCreateLinkIdempotencyKey(createFamilyGuardianLinkIdempotencyKey());
       await loadData();
     } catch (createError) {
       setCreateError(getFamilyErrorMessage(createError));
@@ -164,6 +169,12 @@ export default function FamilyGuardiansScreen() {
                   <AppText>
                     Seleccioná una ficha administrativa existente. El ID del perfil no representa una cuenta ni concede acceso a la aplicación.
                   </AppText>
+                  <AppButton
+                    title="Registrar responsable nuevo"
+                    onPress={() => router.push(
+                      `/admin/guardians/new?familyId=${encodeURIComponent(family.id)}`,
+                    )}
+                  />
                   <Input
                     label="Buscar responsable"
                     placeholder="Nombre, apellido, teléfono o email"
@@ -273,6 +284,7 @@ function GuardianLinkCard({
   familyActive: boolean;
   onUpdated: (link: FamilyGuardianLink) => void;
 }) {
+  const router = useRouter();
   const { COLORS } = useTheme();
   const [relationship, setRelationship] = useState(record.link.relationship);
   const [saving, setSaving] = useState(false);
@@ -354,6 +366,12 @@ function GuardianLinkCard({
         {record.guardian?.phone ? <AppText>Teléfono: {record.guardian.phone}</AppText> : null}
         {record.guardian?.email ? <AppText>Email: {record.guardian.email}</AppText> : null}
         <AppText>ID del perfil: {record.link.guardianId}</AppText>
+        <AppButton
+          title="Administrar cuenta"
+          onPress={() => router.push(
+            `/admin/guardians/${encodeURIComponent(record.link.guardianId)}?familyId=${encodeURIComponent(record.link.familyId)}`,
+          )}
+        />
         <AppText>
           Perfil: {record.guardian
             ? record.guardian.status === 'active'

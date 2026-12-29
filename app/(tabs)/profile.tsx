@@ -1,9 +1,16 @@
 import {
+  useCallback,
+  useState,
+} from 'react';
+
+import {
   View,
   FlatList,
+  ActivityIndicator,
 } from 'react-native';
 
 import {
+  useFocusEffect,
   useRouter,
 } from 'expo-router';
 
@@ -18,6 +25,14 @@ import {
 import {
   useUserStore,
 } from '../../store/useUserStore';
+
+import {
+  resolveMyAccess,
+} from '../../features/access/services/resolved-access.service';
+
+import {
+  getFamilyErrorMessage,
+} from '../../features/families/utils/family-error';
 
 import Screen
 from '../../components/ui/Screen';
@@ -56,9 +71,49 @@ export default function ProfileScreen() {
     useUserStore(
       (state) => state.user
     );
+  const userId = user?.id;
 
-  const canAccessAdministration =
-    user?.role === 'admin';
+  const [canManageFamilies, setCanManageFamilies] = useState(false);
+  const [canManageFamilyGuardians, setCanManageFamilyGuardians] = useState(false);
+  const [accessResolved, setAccessResolved] = useState(false);
+  const [accessAttempt, setAccessAttempt] = useState(0);
+  const [familyManagementError, setFamilyManagementError] = useState<string | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      let isFocused = true;
+      setCanManageFamilies(false);
+      setCanManageFamilyGuardians(false);
+      setAccessResolved(false);
+      setFamilyManagementError(null);
+
+      if (!userId) {
+        setAccessResolved(true);
+        return () => {
+          isFocused = false;
+        };
+      }
+
+      void resolveMyAccess()
+        .then((access) => {
+          if (isFocused) {
+            setCanManageFamilies(access.canManageFamilies);
+            setCanManageFamilyGuardians(access.canManageFamilyGuardians);
+            setAccessResolved(true);
+          }
+        })
+        .catch((error: unknown) => {
+          if (isFocused) {
+            setFamilyManagementError(getFamilyErrorMessage(error));
+            setAccessResolved(true);
+          }
+        });
+
+      return () => {
+        isFocused = false;
+      };
+    }, [accessAttempt, userId]),
+  );
 
   const clearUser =
     useUserStore(
@@ -326,13 +381,45 @@ export default function ProfileScreen() {
                   }
                 />
 
-                {canAccessAdministration && (
-                  <AppButton
-                    title="Administración"
-                    onPress={() =>
-                      router.push('/admin')
-                    }
-                  />
+                <AppButton
+                  title="Mi familia"
+                  onPress={() => router.push('/my-family')}
+                />
+
+                {!accessResolved ? (
+                  <View style={{ alignItems: 'center', gap: SPACING.sm }}>
+                    <ActivityIndicator />
+                    <AppText>Verificando permisos administrativos...</AppText>
+                  </View>
+                ) : familyManagementError ? (
+                  <View style={{ gap: SPACING.sm }}>
+                    <AppText>{familyManagementError}</AppText>
+                    <AppButton
+                      title="Reintentar verificación"
+                      onPress={() => setAccessAttempt((value) => value + 1)}
+                    />
+                  </View>
+                ) : (
+                  <>
+                    {canManageFamilies && (
+                      <AppButton
+                        title="Gestión de familias"
+                        onPress={() => router.push('/admin/families')}
+                      />
+                    )}
+                    {canManageFamilyGuardians && (
+                      <AppButton
+                        title="Administrar responsables"
+                        onPress={() => router.push('/admin/guardians')}
+                      />
+                    )}
+                    {(canManageFamilies || canManageFamilyGuardians) && (
+                      <AppButton
+                        title="Administración"
+                        onPress={() => router.push('/admin')}
+                      />
+                    )}
+                  </>
                 )}
 
                 <AppButton

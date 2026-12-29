@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
@@ -10,7 +10,10 @@ import useTheme from '../../../../../hooks/useTheme';
 import { getFamily } from '../../../../../features/families/services/families.service';
 import { getFamilyErrorMessage } from '../../../../../features/families/utils/family-error';
 import AdministrativeStudentForm from '../../../../../features/students/components/AdministrativeStudentForm';
-import { createAdministrativeStudent, STUDENT_WRITE_BLOCKED_MESSAGE } from '../../../../../features/students/services/administrative-students.service';
+import {
+  createAdministrativeStudent,
+  createAdministrativeStudentIdempotencyKey,
+} from '../../../../../features/students/services/administrative-students.service';
 import type { Family } from '../../../../../features/families/types/family.types';
 import { SPACING } from '../../../../../theme';
 
@@ -22,6 +25,7 @@ export default function CreateAdministrativeStudentScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const idempotencyKey = useRef<string | null>(null);
 
   const loadFamily = useCallback(async () => {
     setLoading(true);
@@ -52,8 +56,10 @@ export default function CreateAdministrativeStudentScreen() {
   ) {
     setSaving(true);
     try {
-      const studentId = await createAdministrativeStudent(values);
-      router.replace(`/admin/families/${familyId}/students/${studentId}`);
+      idempotencyKey.current ??= createAdministrativeStudentIdempotencyKey();
+      await createAdministrativeStudent(values, idempotencyKey.current);
+      idempotencyKey.current = null;
+      router.replace(`/admin/families/${familyId}/students`);
     } finally {
       setSaving(false);
     }
@@ -79,7 +85,6 @@ export default function CreateAdministrativeStudentScreen() {
         {!loading && family?.status === 'active' ? (
           <>
             <AppText>Crear ficha para la familia {family.id}.</AppText>
-            <AppText>{STUDENT_WRITE_BLOCKED_MESSAGE}</AppText>
             <AdministrativeStudentForm
               familyId={family.id}
               saving={saving}

@@ -6,39 +6,139 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasVerifiedGoogleIdentity() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
     function owns(uid) {
       return signedIn() && request.auth.uid == uid;
     }
 
     function canPublish(uid) {
       let userPath = /databases/$(database)/documents/users/$(uid);
-      // Influencer is a protected profile role; admin additionally requires
-      // the Auth claim so a partial bootstrap cannot grant publish access.
+      // Admin capabilities come from the server-managed EFMG 2.0 record.
       return signedIn()
         && exists(userPath)
         && (
           get(userPath).data.role == 'influencer'
           || (
             get(userPath).data.role == 'admin'
-            && request.auth.token.get('admin', false) == true
+            && isAdmin()
           )
         );
     }
 
     function isAdmin() {
-      return signedIn() && request.auth.token.get('admin', false) == true;
+      return signedIn()
+        && exists(/databases/$(database)/documents/efmg2AdminAccess/$(request.auth.uid))
+        && validAdminRecord(request.auth.uid);
+    }
+
+    function canManageFamilies() {
+      let accessPath = /databases/$(database)/documents/efmg2AdminAccess/$(request.auth.uid);
+      return signedIn()
+        && exists(accessPath)
+        && get(accessPath).data.uid == request.auth.uid
+        && get(accessPath).data.status == 'active'
+        && get(accessPath).data.schemaVersion == 1
+        && get(accessPath).data.permissions is list
+        && get(accessPath).data.permissions.hasAny(['families.manage']);
+    }
+
+    function canManageFamilyGuardians() {
+      let accessPath = /databases/$(database)/documents/efmg2AdminAccess/$(request.auth.uid);
+      return signedIn()
+        && exists(accessPath)
+        && get(accessPath).data.uid == request.auth.uid
+        && get(accessPath).data.status == 'active'
+        && get(accessPath).data.schemaVersion == 1
+        && get(accessPath).data.permissions is list
+        && get(accessPath).data.permissions.hasAny([
+          'families.manage',
+          'families.guardians.manage'
+        ]);
+    }
+
+    function canReadTreasuryLedger() {
+      let accessPath = /databases/$(database)/documents/efmg2AdminAccess/$(request.auth.uid);
+      return signedIn()
+        && exists(accessPath)
+        && get(accessPath).data.uid == request.auth.uid
+        && get(accessPath).data.status == 'active'
+        && get(accessPath).data.schemaVersion == 1
+        && get(accessPath).data.permissions is list
+        && get(accessPath).data.permissions.hasAny(['treasury.ledger.read']);
+    }
+
+    function validAdminRecord(uid) {
+      let adminPath = /databases/$(database)/documents/efmg2AdminAccess/$(uid);
+      let record = get(adminPath).data;
+      return record.uid == uid
+        && record.status == 'active'
+        && record.schemaVersion == 1
+        && record.permissions is list
+        && record.permissions.hasAny(['system.admin']);
+    }
+
+    function validGuardianId(guardianId) {
+      return guardianId is string
+        && guardianId.size() > 0
+        && guardianId.size() <= 140
+        && guardianId.matches('^[^/]+$');
+    }
+
+    function guardianAccountLinkPath() {
+      return /databases/$(database)/documents/guardianAccountLinks/$(request.auth.uid);
+    }
+
+    function guardianActiveAccountPath(guardianId) {
+      return /databases/$(database)/documents/guardianActiveAccountByGuardian/$(guardianId);
+    }
+
+    function linkedGuardianId() {
+      return get(guardianAccountLinkPath()).data.guardianId;
+    }
+
+    function hasActiveGuardianAccount() {
+      let accountPath = guardianAccountLinkPath();
+      return hasVerifiedGoogleIdentity()
+        && exists(accountPath)
+        && get(accountPath).data.uid == request.auth.uid
+        && get(accountPath).data.status == 'active'
+        && get(accountPath).data.verifiedEmailHash is string
+        && get(accountPath).data.verifiedEmailHash.matches('^[0-9a-f]{64}$')
+        && validGuardianId(get(accountPath).data.guardianId)
+        && get(accountPath).data.lastOperationId is string
+        && get(accountPath).data.lastOperationId.size() > 0
+        && exists(guardianActiveAccountPath(get(accountPath).data.guardianId))
+        && get(guardianActiveAccountPath(get(accountPath).data.guardianId)).data.guardianId
+          == get(accountPath).data.guardianId
+        && get(guardianActiveAccountPath(get(accountPath).data.guardianId)).data.uid
+          == request.auth.uid
+        && get(guardianActiveAccountPath(get(accountPath).data.guardianId)).data.status
+          == 'active'
+        && get(guardianActiveAccountPath(get(accountPath).data.guardianId)).data.lastOperationId
+          == get(accountPath).data.lastOperationId;
+    }
+
+    function hasActiveGuardianProfile() {
+      return hasActiveGuardianAccount()
+        && exists(/databases/$(database)/documents/guardians/$(linkedGuardianId()))
+        && get(/databases/$(database)/documents/guardians/$(linkedGuardianId())).data.id == linkedGuardianId()
+        && get(/databases/$(database)/documents/guardians/$(linkedGuardianId())).data.status == 'active';
     }
 
     function hasActiveFamilyGuardianLink(familyId) {
-      let linkPath = /databases/$(database)/documents/families/$(familyId)/familyGuardianLinks/$(request.auth.uid);
-      let guardianPath = /databases/$(database)/documents/guardians/$(request.auth.uid);
-      return signedIn()
+      let linkPath = /databases/$(database)/documents/families/$(familyId)/familyGuardianLinks/$(linkedGuardianId());
+      return familyId is string
+        && hasActiveGuardianProfile()
+        && isActiveFamily(familyId)
         && exists(linkPath)
         && get(linkPath).data.familyId == familyId
-        && get(linkPath).data.guardianId == request.auth.uid
-        && get(linkPath).data.status == 'active'
-        && exists(guardianPath)
-        && get(guardianPath).data.status == 'active';
+        && get(linkPath).data.guardianId == linkedGuardianId()
+        && get(linkPath).data.status == 'active';
     }
 
     function validFamily(familyId) {
@@ -746,91 +846,89 @@ service cloud.firestore {
       }
     }
 
+    // This recursive match allows a responsible to discover only their active
+    // family links with a collection-group query filtered by guardianId/status.
+   match /{path=**}/familyGuardianLinks/{linkId} {
+  allow read: if canManageFamilyGuardians()
+    || isAdmin()
+    || (
+      hasActiveGuardianProfile()
+      && resource.data.keys().hasAll(['familyId', 'guardianId', 'status'])
+      && resource.data.familyId is string
+      && hasActiveFamilyGuardianLink(resource.data.familyId)
+      && linkId == linkedGuardianId()
+      && resource.data.guardianId == linkedGuardianId()
+      && resource.data.status == 'active'
+    );
+}
+
     match /families/{familyId} {
-      allow read: if isAdmin() || hasActiveFamilyGuardianLink(familyId);
+      allow read: if canManageFamilies() || hasActiveFamilyGuardianLink(familyId);
       allow write: if false;
 
       match /familyGuardianLinks/{guardianId} {
-        allow read: if isAdmin()
+        allow read: if canManageFamilyGuardians()
+          || isAdmin()
           || (
-            signedIn()
-            && guardianId == request.auth.uid
-            && resource.data.guardianId == request.auth.uid
+            hasActiveGuardianProfile()
+            && guardianId == linkedGuardianId()
+            && resource.data.guardianId == linkedGuardianId()
+            && resource.data.familyId == familyId
+            && resource.data.status == 'active'
           );
-        allow create: if isAdmin()
-          && validFamilyGuardianLink(familyId, guardianId)
-          && request.resource.data.createdBy == request.auth.uid
-          && request.resource.data.createdAt == request.time;
-        allow update: if isAdmin()
-          && validFamilyGuardianLink(familyId, guardianId)
-          && request.resource.data.createdAt == resource.data.createdAt
-          && request.resource.data.createdBy == resource.data.createdBy;
-        allow delete: if false;
+        allow write: if false;
       }
     }
 
     match /guardians/{guardianId} {
-      allow read: if isAdmin() || (signedIn() && guardianId == request.auth.uid);
-      allow create: if isAdmin()
-        && validGuardian(guardianId)
-        && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
-      allow update: if isAdmin()
-        && (
-          (
-            request.resource.data.keys().hasAll([
-              'id', 'firstName', 'lastName', 'phone', 'status',
-              'createdAt', 'updatedAt', 'createdBy'
-            ])
-            && validGuardian(guardianId)
-          )
-          || validLegacyGuardianUpdate(guardianId)
-        )
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.createdBy == resource.data.createdBy
-        && request.resource.data.updatedAt == request.time;
-      allow delete: if false;
+      allow read: if canManageFamilyGuardians()
+        || isAdmin()
+        || (
+          hasActiveGuardianProfile()
+          && guardianId == linkedGuardianId()
+        );
+      allow write: if false;
     }
 
     match /administrativeStudents/{studentId} {
-      allow read: if isAdmin()
+      allow read: if canManageFamilies()
+        || isAdmin()
         || hasActiveFamilyGuardianLink(resource.data.familyId);
       allow write: if false;
     }
 
     match /feeSchedules/{scheduleId} {
-      allow read: if isAdmin();
+      allow read: if canReadTreasuryLedger() || isAdmin();
       allow write: if false;
     }
 
     match /charges/{chargeId} {
-      allow read: if isAdmin();
+      allow read: if canReadTreasuryLedger() || isAdmin();
       allow write: if false;
     }
 
     match /payments/{paymentId} {
-      allow read: if isAdmin();
+      allow read: if canReadTreasuryLedger() || isAdmin();
       allow write: if false;
     }
 
     match /paymentAllocations/{allocationId} {
-      allow read: if isAdmin();
+      allow read: if canReadTreasuryLedger() || isAdmin();
       allow write: if false;
     }
 
     match /paymentReversals/{reversalId} {
-      allow read: if isAdmin();
+      allow read: if canReadTreasuryLedger() || isAdmin();
       allow write: if false;
     }
 
     match /paymentAllocationReversals/{reversalAllocationId} {
-      allow read: if isAdmin();
+      allow read: if canReadTreasuryLedger() || isAdmin();
       allow write: if false;
     }
 
     match /familyLedgerStates/{familyId} {
-      allow read: if isAdmin();
+      allow read: if canReadTreasuryLedger() || isAdmin();
       allow write: if false;
     }
 
@@ -938,6 +1036,11 @@ service cloud.firestore {
     match /predio_donations/{donationId} {
       allow read: if signedIn();
       allow write: if false;
+    }
+
+    match /efmg2AdminAccess/{uid} {
+      // Authorization records are server-managed and never client-writable.
+      allow read, write: if false;
     }
 
     match /{document=**} {

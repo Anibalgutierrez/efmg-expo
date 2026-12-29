@@ -6,9 +6,9 @@ import {
   type Query,
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { requireEFMGAdminPermission } from '../access/access-authorization';
 import {
   diagnoseFamilySummaryById,
-  requireAdmin,
   type FamilySummaryDiagnosticStatus,
   type FamilySummaryDifference,
   type SerializedFamilySummary,
@@ -166,7 +166,7 @@ function emptyCounts(): Record<FamilySummaryDiagnosticStatus, number> {
   };
 }
 
-type BackfillRequest = { auth?: { uid: string; token: Record<string, unknown> }; data: unknown };
+type BackfillRequest = { auth?: { uid: string }; data: unknown };
 
 interface ParsedOptions {
   pageSize: number;
@@ -205,7 +205,7 @@ export async function runFamilySummaryBackfillDryRun(
   db: Firestore = getFirestore(),
   now: () => number = Date.now,
 ): Promise<FamilySummaryBackfillDryRunReport> {
-  requireAdmin(request);
+  await requireEFMGAdminPermission(request, 'treasury.diagnostics.read', db);
   const { pageSize, maxFamilies, mode } = parseOptions(request.data);
   if (mode === 'apply') {
     throw new HttpsError('invalid-argument', 'The dry-run tool does not accept mode apply.');
@@ -426,7 +426,7 @@ export async function runFamilySummaryBackfillApply(
   db: Firestore = getFirestore(),
   now: () => number = Date.now,
 ): Promise<FamilySummaryBackfillApplyReport> {
-  requireAdmin(request);
+  await requireEFMGAdminPermission(request, 'treasury.summaries.backfill', db);
   const options = parseOptions(request.data);
   if (options.mode !== 'apply' || options.confirm !== APPLY_CONFIRMATION) {
     throw new HttpsError(

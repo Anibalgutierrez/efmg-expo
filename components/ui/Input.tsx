@@ -32,6 +32,7 @@ type Props = {
   ) => void;
 
   multiline?: boolean;
+  maxLength?: number;
 };
 
 export default function Input({
@@ -40,6 +41,7 @@ export default function Input({
   value,
   onChangeText,
   multiline = false,
+  maxLength,
 }: Props) {
 
   const {
@@ -94,6 +96,8 @@ export default function Input({
         multiline={
           multiline
         }
+
+        maxLength={maxLength}
 
         style={{
 

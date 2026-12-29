@@ -15,23 +15,40 @@ function compile(code) {
 
 function loadService(path) {
   const module = { exports: {} };
+  const calls = [];
   const firestore = new Proxy({}, {
     get(_target, name) {
       if (name === 'Timestamp') return class Timestamp {};
+      if (name === 'collection') return () => ({});
+      if (name === 'doc') return () => ({ id: '0123456789abcdefghij' });
       return () => { throw new Error(`Unexpected Firestore call: ${String(name)}`); };
     },
   });
   const mockedRequire = (name) => {
     if (name === 'firebase/firestore') return firestore;
-    if (name === 'firebase/functions') return {};
-    if (name.includes('firebase/config')) return { auth: {}, db: {} };
+    if (name === 'firebase/functions') return {
+      getFunctions: () => ({}),
+      httpsCallable: (_functions, callableName) => async (payload) => {
+        calls.push({ callableName, payload });
+        return {
+          data: callableName === 'createAdministrativeStudent'
+            ? { studentId: 'server-generated-student-id' }
+            : { familyId: 'server-generated-family-id', status: payload.status },
+        };
+      },
+    };
+    if (name.includes('firebase/config')) return { auth: { currentUser: { uid: 'admin-user' }, app: {} }, db: {} };
+    if (name.includes('resolved-access.service')) return {
+      hasAdministrativeProfileRole: async () => true,
+      resolveMyAccess: async () => ({ guardianId: null }),
+    };
     if (name.includes('family-lifecycle') || name.includes('administrative-student-lifecycle')) return {};
     throw new Error(`Unexpected module: ${name}`);
   };
   new Function('require', 'module', 'exports', compile(source(path)))(
     mockedRequire, module, module.exports,
   );
-  return module.exports;
+  return { ...module.exports, calls };
 }
 
 function screenHandler(path, name, dependencies) {
@@ -51,39 +68,82 @@ function screenHandler(path, name, dependencies) {
 const families = loadService('features/families/services/families.service.ts');
 const students = loadService('features/students/services/administrative-students.service.ts');
 
-test('direct family and student services reject before any Firestore call', async () => {
-  for (const status of ['active', 'archived']) {
-    await assert.rejects(families.createFamily(status), { message: families.FAMILY_CREATION_BLOCKED_MESSAGE });
-  }
-  await assert.rejects(students.createAdministrativeStudent({}), { message: students.STUDENT_WRITE_BLOCKED_MESSAGE });
+test('family creation delegates to the server callable and returns its family ID', async () => {
+  const familyId = await families.createFamily('Familia González', 'active', '0123456789abcdefghij');
+  assert.equal(familyId, 'server-generated-family-id');
+  assert.deepEqual(families.calls, [{
+    callableName: 'createFamily',
+    payload: { displayName: 'Familia González', status: 'active', idempotencyKey: '0123456789abcdefghij' },
+  }]);
+});
+
+test('student creation delegates to the server callable and updates remain blocked', async () => {
+  const studentId = await students.createAdministrativeStudent({
+    familyId: 'family-a',
+    firstName: 'Alba',
+    lastName: 'Test',
+    categoryId: 'cat2017',
+    status: 'active',
+    enrollmentDate: { toMillis: () => 1772380800000 },
+  }, '0123456789abcdefghij');
+  assert.equal(studentId, 'server-generated-student-id');
+  assert.deepEqual(students.calls, [{
+    callableName: 'createAdministrativeStudent',
+    payload: {
+      familyId: 'family-a',
+      firstName: 'Alba',
+      lastName: 'Test',
+      categoryId: 'cat2017',
+      status: 'active',
+      enrollmentDateMillis: 1772380800000,
+      idempotencyKey: '0123456789abcdefghij',
+    },
+  }]);
+
   for (const changes of [{ familyId: 'other' }, { status: 'withdrawn' }, { enrollmentDate: 1 }, { withdrawalDate: 1 }, {}]) {
     await assert.rejects(students.updateAdministrativeStudent('student-a', changes), {
-      message: students.STUDENT_WRITE_BLOCKED_MESSAGE,
+      message: students.STUDENT_UPDATE_BLOCKED_MESSAGE,
     });
   }
 });
 
-test('family create handler displays rejection instead of navigating', async () => {
+test('family create handler navigates after callable success', async () => {
   let error;
   let navigated = false;
   const handler = screenHandler('app/admin/families/new.tsx', 'handleCreate', {
     saving: false, setSaving() {}, setError(value) { error = value; }, status: 'archived',
-    createFamily: families.createFamily, getFamilyErrorMessage: (value) => value.message,
+    displayName: ' Familia Test ',
+    createFamily: async () => 'new-family-id', getFamilyErrorMessage: (value) => value.message,
+    createFamilyIdempotencyKey: () => '0123456789abcdefghij',
+    idempotencyKey: { current: null },
     router: { replace() { navigated = true; } },
   });
   await handler();
-  assert.equal(error, families.FAMILY_CREATION_BLOCKED_MESSAGE);
-  assert.equal(navigated, false);
+  assert.equal(error, null);
+  assert.equal(navigated, true);
 });
 
-test('student handlers propagate rejection without navigation or saved state', async () => {
-  let navigated = false;
+test('student creation returns to its family list and updates remain blocked', async () => {
+  let destination = null;
+  let createdValues = null;
   const create = screenHandler('app/admin/families/[familyId]/students/new.tsx', 'handleCreate', {
-    setSaving() {}, createAdministrativeStudent: students.createAdministrativeStudent,
-    router: { replace() { navigated = true; } }, familyId: 'family-a',
+    setSaving() {},
+    createAdministrativeStudent: async (values, idempotencyKey) => {
+      createdValues = { values, idempotencyKey };
+      return 'student-a';
+    },
+    createAdministrativeStudentIdempotencyKey: () => '0123456789abcdefghij',
+    idempotencyKey: { current: null },
+    router: { replace(value) { destination = value; } },
+    familyId: 'family-a',
   });
-  await assert.rejects(create({}), { message: students.STUDENT_WRITE_BLOCKED_MESSAGE });
-  assert.equal(navigated, false);
+  const values = { familyId: 'family-a', firstName: 'Alba' };
+  await create(values);
+  assert.deepEqual(createdValues, {
+    values,
+    idempotencyKey: '0123456789abcdefghij',
+  });
+  assert.equal(destination, '/admin/families/family-a/students');
 
   const savedStates = [];
   let reloaded = false;
@@ -93,7 +153,7 @@ test('student handlers propagate rejection without navigation or saved state', a
     updateAdministrativeStudent: students.updateAdministrativeStudent,
     loadData() { reloaded = true; },
   });
-  await assert.rejects(update({}), { message: students.STUDENT_WRITE_BLOCKED_MESSAGE });
+  await assert.rejects(update({}), { message: students.STUDENT_UPDATE_BLOCKED_MESSAGE });
   assert.deepEqual(savedStates, [false]);
   assert.equal(reloaded, false);
 });

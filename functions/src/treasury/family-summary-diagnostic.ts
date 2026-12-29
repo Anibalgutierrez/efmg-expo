@@ -1,5 +1,6 @@
 import { Timestamp, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { requireEFMGAdminPermission } from '../access/access-authorization';
 import { summarizeFamilyLedger, type FamilyLedgerSummary } from './family-summary';
 import { loadAndValidateFamilyLedger } from './ledger-state';
 
@@ -47,12 +48,6 @@ const COMPARED_FIELDS: readonly (keyof SerializedFamilySummary)[] = [
   'openChargeCount',
   'nextDueAt',
 ];
-
-export function requireAdmin(request: { auth?: { uid: string; token: Record<string, unknown> } }): void {
-  if (!request.auth || request.auth.token.admin !== true) {
-    throw new HttpsError('permission-denied', 'An administrator claim is required.');
-  }
-}
 
 function requireFamilyId(data: unknown): string {
   const familyId = data && typeof data === 'object' && !Array.isArray(data)
@@ -153,10 +148,14 @@ function isLedgerDataError(error: unknown): error is HttpsError {
 
 // Strictly read-only: a readOnly transaction gives a consistent snapshot and rejects any write.
 export async function diagnoseFamilySummaryHandler(
-  request: { auth?: { uid: string; token: Record<string, unknown> }; data: unknown },
+  request: { auth?: { uid: string }; data: unknown },
   db: Firestore = getFirestore(),
 ): Promise<FamilySummaryDiagnostic> {
-  requireAdmin(request);
+  await requireEFMGAdminPermission(
+    request,
+    'treasury.diagnostics.read',
+    db,
+  );
   const familyId = requireFamilyId(request.data);
   return diagnoseFamilySummaryById(db, familyId);
 }

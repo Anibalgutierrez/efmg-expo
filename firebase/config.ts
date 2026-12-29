@@ -36,6 +36,29 @@ export const auth =
 export const db =
   getFirestore(app);
 
+const ISOLATED_FAMILIES_PROJECT = 'demo-efmg-families-isolated';
+const ISOLATED_AUTH_EMULATOR_PORT = 19099;
+const ISOLATED_FUNCTIONS_EMULATOR_PORT = 5001;
+
+function getEmulatorPort(
+  value: string | undefined,
+  variableName: string,
+  defaultPort: number,
+): number {
+  if (value === undefined) return defaultPort;
+
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`${variableName} must be an integer between 1 and 65535.`);
+  }
+
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${variableName} must be an integer between 1 and 65535.`);
+  }
+
+  return port;
+}
+
 // Local-only: emulators are opt-in and restricted to demo-* projects.
 if (process.env.EXPO_PUBLIC_USE_EMULATORS === 'true') {
   const projectId = firebaseConfig.projectId;
@@ -46,23 +69,102 @@ if (process.env.EXPO_PUBLIC_USE_EMULATORS === 'true') {
     );
   }
 
+  const authEmulatorPort = getEmulatorPort(
+    process.env.EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_PORT,
+    'EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_PORT',
+    9099,
+  );
+  const firestoreEmulatorPort = getEmulatorPort(
+    process.env.EXPO_PUBLIC_FIRESTORE_EMULATOR_PORT,
+    'EXPO_PUBLIC_FIRESTORE_EMULATOR_PORT',
+    8080,
+  );
+  const functionsEmulatorPort = getEmulatorPort(
+    process.env.EXPO_PUBLIC_FUNCTIONS_EMULATOR_PORT,
+    'EXPO_PUBLIC_FUNCTIONS_EMULATOR_PORT',
+    5001,
+  );
+
   const globalState = globalThis as {
     __efmgEmulatorsConnected?: boolean;
+    __efmgAuthEmulatorPort?: number;
+    __efmgFirestoreEmulatorHost?: string;
+    __efmgFirestoreEmulatorPort?: number;
     __efmgFunctionsEmulator?: ReturnType<typeof getFunctions>;
+    __efmgFunctionsEmulatorPort?: number;
   };
 
   // Guards against duplicate connections on hot reload.
   if (!globalState.__efmgEmulatorsConnected) {
-    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
-    connectFirestoreEmulator(db, '127.0.0.1', 8080);
+    connectAuthEmulator(auth, `http://127.0.0.1:${authEmulatorPort}`, { disableWarnings: true });
+    const firestoreEmulatorHost = '127.0.0.1';
+    connectFirestoreEmulator(db, firestoreEmulatorHost, firestoreEmulatorPort);
+    globalState.__efmgFirestoreEmulatorHost = firestoreEmulatorHost;
+    globalState.__efmgFirestoreEmulatorPort = firestoreEmulatorPort;
     globalState.__efmgEmulatorsConnected = true;
+    globalState.__efmgAuthEmulatorPort = authEmulatorPort;
+  } else {
+    globalState.__efmgFirestoreEmulatorHost ??= '127.0.0.1';
+    globalState.__efmgFirestoreEmulatorPort ??= firestoreEmulatorPort;
   }
 
   const functions = getFunctions(app);
   if (globalState.__efmgFunctionsEmulator !== functions) {
-    connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+    connectFunctionsEmulator(functions, '127.0.0.1', functionsEmulatorPort);
     globalState.__efmgFunctionsEmulator = functions;
+    globalState.__efmgFunctionsEmulatorPort = functionsEmulatorPort;
   }
+}
+
+export function isIsolatedFamiliesEmulatorEnvironment(): boolean {
+  const globalState = globalThis as {
+    __efmgEmulatorsConnected?: boolean;
+    __efmgAuthEmulatorPort?: number;
+    __efmgFunctionsEmulator?: ReturnType<typeof getFunctions>;
+    __efmgFunctionsEmulatorPort?: number;
+  };
+
+  return process.env.EXPO_PUBLIC_USE_EMULATORS === 'true'
+    && process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID === ISOLATED_FAMILIES_PROJECT
+    && app.options.projectId === ISOLATED_FAMILIES_PROJECT
+    && getEmulatorPort(
+      process.env.EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_PORT,
+      'EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_PORT',
+      9099,
+    ) === ISOLATED_AUTH_EMULATOR_PORT
+    && getEmulatorPort(
+      process.env.EXPO_PUBLIC_FUNCTIONS_EMULATOR_PORT,
+      'EXPO_PUBLIC_FUNCTIONS_EMULATOR_PORT',
+      5001,
+    ) === ISOLATED_FUNCTIONS_EMULATOR_PORT
+    && globalState.__efmgEmulatorsConnected === true
+    && globalState.__efmgAuthEmulatorPort === ISOLATED_AUTH_EMULATOR_PORT
+    && globalState.__efmgFunctionsEmulator === getFunctions(app)
+    && globalState.__efmgFunctionsEmulatorPort === ISOLATED_FUNCTIONS_EMULATOR_PORT;
+}
+
+export function getFirestoreEmulatorEndpointForDiagnostics(): {
+  host: string;
+  port: number;
+} | null {
+  const globalState = globalThis as {
+    __efmgEmulatorsConnected?: boolean;
+    __efmgFirestoreEmulatorHost?: string;
+    __efmgFirestoreEmulatorPort?: number;
+  };
+
+  if (
+    globalState.__efmgEmulatorsConnected !== true
+    || !globalState.__efmgFirestoreEmulatorHost
+    || !globalState.__efmgFirestoreEmulatorPort
+  ) {
+    return null;
+  }
+
+  return {
+    host: globalState.__efmgFirestoreEmulatorHost,
+    port: globalState.__efmgFirestoreEmulatorPort,
+  };
 }
 
 export const storage =

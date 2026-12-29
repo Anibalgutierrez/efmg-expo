@@ -1,4 +1,8 @@
 import {
+  useState,
+} from 'react';
+
+import {
   View,
 } from 'react-native';
 
@@ -19,7 +23,13 @@ import {
 } from '../theme';
 
 import {
+  isIsolatedFamilyTestSignInEnabled,
+  signInWithIsolatedFamilyTestAccount,
   signInWithGoogle,
+} from '../services/auth/google-auth.service';
+
+import type {
+  IsolatedFamilyTestAccount,
 } from '../services/auth/google-auth.service';
 
 import {
@@ -32,6 +42,9 @@ export default function LoginScreen() {
     useUserStore(
       (state) => state.setLoading
     );
+
+  const [testSignInError, setTestSignInError] = useState<string | null>(null);
+  const isolatedTestSignInEnabled = isIsolatedFamilyTestSignInEnabled();
 
   async function handleGoogleLogin() {
 
@@ -59,6 +72,22 @@ export default function LoginScreen() {
       console.log(
         'Google login error:',
         error
+      );
+    }
+  }
+
+  async function handleIsolatedTestSignIn(account: IsolatedFamilyTestAccount) {
+    setTestSignInError(null);
+    setLoading(true);
+
+    try {
+      await signInWithIsolatedFamilyTestAccount(account);
+    } catch (error) {
+      setLoading(false);
+      setTestSignInError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo iniciar sesión con la cuenta de prueba.',
       );
     }
   }
@@ -94,14 +123,29 @@ export default function LoginScreen() {
             EFMG Social
           </AppText>
 
-          <AppButton
-            title=
-              "Continuar con Google"
-
-            onPress={
-              handleGoogleLogin
-            }
-          />
+          {isolatedTestSignInEnabled ? (
+            <View style={{ width: '100%', gap: SPACING.md }}>
+              <AppText style={{ textAlign: 'center' }}>
+                Acceso local de pruebas
+              </AppText>
+              <AppButton
+                title="Entrar como administrador (prueba)"
+                onPress={() => void handleIsolatedTestSignIn('admin')}
+              />
+              <AppButton
+                title="Entrar como usuario familiar (prueba)"
+                onPress={() => void handleIsolatedTestSignIn('user')}
+              />
+              {testSignInError && (
+                <AppText>{testSignInError}</AppText>
+              )}
+            </View>
+          ) : (
+            <AppButton
+              title="Continuar con Google"
+              onPress={handleGoogleLogin}
+            />
+          )}
 
         </View>
 

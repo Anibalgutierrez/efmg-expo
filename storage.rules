@@ -11,14 +11,26 @@ service firebase.storage {
     }
 
     function isAdmin() {
-      return signedIn() && request.auth.token.get('admin', false) == true;
+      return signedIn()
+        && firestore.exists(/databases/(default)/documents/efmg2AdminAccess/$(request.auth.uid))
+        && validAdminRecord(request.auth.uid);
+    }
+
+    function validAdminRecord(uid) {
+      let adminPath = /databases/(default)/documents/efmg2AdminAccess/$(uid);
+      let record = firestore.get(adminPath).data;
+      return record.uid == uid
+        && record.status == 'active'
+        && record.schemaVersion == 1
+        && record.permissions is list
+        && record.permissions.hasAny(['system.admin']);
     }
 
     function canPublish(uid) {
       let profileRole = firestore.get(
         /databases/(default)/documents/users/$(uid)
       ).data.role;
-      // Match Firestore publication authorization, including the admin claim.
+      // Match Firestore publication authorization, including the EFMG 2.0 record.
       return owns(uid)
         && (
           profileRole == 'influencer'

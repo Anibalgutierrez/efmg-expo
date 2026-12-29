@@ -36,7 +36,7 @@ test('parses pesos to safe integer cents and rejects invalid input', () => {
 });
 
 test('only emulator mode configures all three emulator endpoints', () => {
-  function initialize(mode, project) {
+  function initialize(mode, project, ports = {}) {
     const calls = [];
     const app = { options: { projectId: project } };
     const auth = { app };
@@ -65,7 +65,11 @@ test('only emulator mode configures all three emulator endpoints', () => {
       },
       'firebase/storage': { getStorage: () => ({}) },
     };
-    const env = { EXPO_PUBLIC_USE_EMULATORS: mode, EXPO_PUBLIC_FIREBASE_PROJECT_ID: project };
+    const env = {
+      EXPO_PUBLIC_USE_EMULATORS: mode,
+      EXPO_PUBLIC_FIREBASE_PROJECT_ID: project,
+      ...ports,
+    };
     return { calls, run: () => load('../firebase/config.ts', dependencies, env) };
   }
   const demo = initialize('true', 'demo-efmg-treasury');
@@ -80,6 +84,35 @@ test('only emulator mode configures all three emulator endpoints', () => {
   const normal = initialize(undefined, 'futbolguemes');
   normal.run();
   assert.deepEqual(normal.calls, []);
+
+  const customPorts = initialize('true', 'demo-efmg-treasury', {
+    EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_PORT: '19099',
+    EXPO_PUBLIC_FIRESTORE_EMULATOR_PORT: '18080',
+    EXPO_PUBLIC_FUNCTIONS_EMULATOR_PORT: '15001',
+  });
+  customPorts.run();
+  assert.deepEqual(customPorts.calls, [
+    ['auth', 'http://127.0.0.1:19099'], ['firestore', '127.0.0.1', 18080],
+    ['getFunctions'], ['functions', '127.0.0.1', 15001],
+  ]);
+
+  for (const [variable, value] of [
+    ['EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_PORT', '0'],
+    ['EXPO_PUBLIC_FIRESTORE_EMULATOR_PORT', '65536'],
+    ['EXPO_PUBLIC_FUNCTIONS_EMULATOR_PORT', 'not-a-port'],
+  ]) {
+    const invalidPort = initialize('true', 'demo-efmg-treasury', { [variable]: value });
+    assert.throws(() => invalidPort.run(), new RegExp(variable));
+    assert.deepEqual(invalidPort.calls, []);
+  }
+
+  const productionWithInvalidEmulatorPorts = initialize(undefined, 'futbolguemes', {
+    EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_PORT: '0',
+    EXPO_PUBLIC_FIRESTORE_EMULATOR_PORT: '65536',
+    EXPO_PUBLIC_FUNCTIONS_EMULATOR_PORT: 'not-a-port',
+  });
+  productionWithInvalidEmulatorPorts.run();
+  assert.deepEqual(productionWithInvalidEmulatorPorts.calls, []);
 });
 
 test('calls the existing callable with the original operation and validates its response', async () => {

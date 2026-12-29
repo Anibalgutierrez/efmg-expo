@@ -7,6 +7,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 
 import {
   auth,
@@ -20,8 +21,8 @@ import type {
 import { normalizeArgentinaCalendarDateMillis } from '../utils/administrative-student-lifecycle';
 
 const STUDENTS_COLLECTION = 'administrativeStudents';
-export const STUDENT_WRITE_BLOCKED_MESSAGE =
-  'El alta y la modificación de alumnos están temporalmente bloqueadas: requieren el nuevo mecanismo administrativo.';
+export const STUDENT_UPDATE_BLOCKED_MESSAGE =
+  'La modificación de alumnos está temporalmente bloqueada: requiere el mecanismo administrativo correspondiente.';
 
 export type CreateAdministrativeStudentInput = {
   familyId: string;
@@ -58,6 +59,10 @@ function assertNonEmptyString(value: string, field: string, maxLength: number): 
   }
 }
 
+export function createAdministrativeStudentIdempotencyKey(): string {
+  return doc(collection(db, 'administrativeStudentCreationOperations')).id;
+}
+
 function isAdministrativeStudent(
   data: unknown,
   studentId: string,
@@ -91,9 +96,49 @@ function isAdministrativeStudent(
 }
 
 export async function createAdministrativeStudent(
-  _input: CreateAdministrativeStudentInput,
+  input: CreateAdministrativeStudentInput,
+  idempotencyKey = createAdministrativeStudentIdempotencyKey(),
 ): Promise<string> {
-  throw new Error(STUDENT_WRITE_BLOCKED_MESSAGE);
+  requireAuthenticatedUserId();
+  assertNonEmptyString(input.familyId, 'familyId', 140);
+  assertNonEmptyString(idempotencyKey, 'idempotencyKey', 128);
+
+  const createStudent = httpsCallable<
+    {
+      familyId: string;
+      firstName: string;
+      lastName: string;
+      categoryId: string;
+      status: AdministrativeStudentStatus;
+      enrollmentDateMillis: number;
+      withdrawalDateMillis?: number;
+      sportsPlayerId?: string;
+      idempotencyKey: string;
+    },
+    { studentId: string }
+  >(getFunctions(auth.app), 'createAdministrativeStudent');
+  const result = await createStudent({
+    familyId: input.familyId,
+    firstName: input.firstName,
+    lastName: input.lastName,
+    categoryId: input.categoryId,
+    status: input.status,
+    enrollmentDateMillis: input.enrollmentDate.toMillis(),
+    ...(input.withdrawalDate
+      ? { withdrawalDateMillis: input.withdrawalDate.toMillis() }
+      : {}),
+    ...(input.sportsPlayerId ? { sportsPlayerId: input.sportsPlayerId } : {}),
+    idempotencyKey,
+  });
+  if (
+    !result.data
+    || typeof result.data.studentId !== 'string'
+    || result.data.studentId.trim().length === 0
+    || result.data.studentId.includes('/')
+  ) {
+    throw new Error('The student creation response is invalid.');
+  }
+  return result.data.studentId;
 }
 
 export async function getAdministrativeStudent(
@@ -140,5 +185,5 @@ export async function updateAdministrativeStudent(
   _studentId: string,
   _input: UpdateAdministrativeStudentInput,
 ): Promise<void> {
-  throw new Error(STUDENT_WRITE_BLOCKED_MESSAGE);
+  throw new Error(STUDENT_UPDATE_BLOCKED_MESSAGE);
 }
